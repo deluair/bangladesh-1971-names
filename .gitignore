@@ -1,0 +1,11 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+node_modules/
+dist/
+data/private/
+data/places.csv
+public/data/
+*.db
+*.db-*
