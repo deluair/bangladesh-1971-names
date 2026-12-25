@@ -22,29 +22,33 @@ export function formatBnNumber(value, lang = 'bn') {
 }
 
 /**
- * A number as a fixed-decimal string, rounding a half away from zero in both
- * directions.
+ * Format a finite number as a fixed-decimal string, rounding half away from zero
+ * in both directions.
  *
- * Number.prototype.toFixed rounds the binary double rather than the decimal the
- * figure means, so it prints one hundredth less than the source wherever the
- * intended value sits exactly on a rounding boundary and the arithmetic that
- * produced it left the nearest double a hair below. Two live cases: the tax
- * incidence of six china-import duty presets is exactly 25.725%, 28.725% or
- * 13.575%, against the Total Tax Incidence NBR prints in the same panel; and any
- * import value congruent to 50,000 mod 100,000 thousand USD is an exact one
- * decimal midpoint.
+ * Number.prototype.toFixed rounds the underlying IEEE-754 binary double rather
+ * than the decimal figure, which can under-round exact decimal midpoints such as
+ * 25.725 -> "25.72" or 1.005 -> "1.00". Scaling the decimal string representation
+ * moves the rounding boundary onto a midpoint binary floating point represents
+ * cleanly, and explicit symmetric rounding avoids Math.round's asymmetry on
+ * negative half-integers.
  *
- * The rounding is therefore done on the decimal string: toFixed(digits + 4)
- * drops the accumulated float error, which never reaches that far, the exponent
- * shift puts the rounding position on a midpoint that binary can hold exactly,
- * and the round away from zero is written out rather than left to Math.round,
- * which rounds a half towards positive infinity.
+ * Returns an empty string for non-finite values (NaN, +/-Infinity) and normalizes
+ * negative zero to unsigned zero ("0.00").
  *
- * @param {number} value finite, and well under 1e21 where toFixed goes exponential
- * @param {number} digits decimal places, 0 or more
+ * @param {number} value finite number
+ * @param {number} digits integer decimal places in [0, 20]
  */
 export function fixed(value, digits) {
-  const scaled = Number(`${value.toFixed(digits + 4)}e${digits}`);
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '';
+  if (!Number.isInteger(digits) || digits < 0 || digits > 20) {
+    throw new RangeError('digits must be an integer between 0 and 20');
+  }
+  if (Math.abs(num) >= 1e21) {
+    return num.toFixed(digits);
+  }
+  const scaled = Number(`${num.toFixed(digits + 4)}e${digits}`);
   const rounded = Math.sign(scaled) * Math.round(Math.abs(scaled));
-  return (rounded / 10 ** digits).toFixed(digits);
+  const normalized = rounded === 0 ? 0 : rounded / 10 ** digits;
+  return normalized.toFixed(digits);
 }

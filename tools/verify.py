@@ -6,6 +6,7 @@
 """
 
 import argparse
+import hmac
 import os
 import sqlite3
 import sys
@@ -49,6 +50,7 @@ def main(argv: list[str] | None = None) -> None:
         _verify_audit_chain,
         content_sha256,
     )
+    from services.reckoning_1971_multilevel import compute_perpetrator_note_seal
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--head")
@@ -89,7 +91,11 @@ def main(argv: list[str] | None = None) -> None:
         rows = (
             {
                 r["report_id"]: r
-                for r in reports.execute(f"SELECT {', '.join(CONTENT_COLUMNS)}, moderation_status FROM multilevel_reports")
+                for r in reports.execute(
+                    f"SELECT {', '.join(CONTENT_COLUMNS)}, moderation_status, "
+                    "perpetrator_note_sealed, perpetrator_note_hmac, has_sealed_perpetrator_note "
+                    "FROM multilevel_reports"
+                )
             }
             if has_reports
             else {}
@@ -105,8 +111,22 @@ def main(argv: list[str] | None = None) -> None:
         ]
         problems += [f"{i}: no fingerprint" for i in rows if i not in recorded]
         problems += [f"{i}: record missing" for i in recorded if i not in rows]
-        if a.head and (
-            not has_audit or not audit.execute("SELECT 1 FROM audit_chain WHERE entry_hash = ?", (a.head,)).fetchone()
+
+        seal_secret_set = bool((os.getenv("BDFACTS_1971_SEAL_SECRET") or "").strip())
+        if seal_secret_set:
+            for i, r in rows.items():
+                note = str(r["perpetrator_note_sealed"] or "")
+                stored_hmac = str(r["perpetrator_note_hmac"] or "")
+                flagged = int(r["has_sealed_perpetrator_note"] or 0)
+                if note or stored_hmac or flagged:
+                    expected_hmac = compute_perpetrator_note_seal(i, note)
+                    if not note or not stored_hmac or not hmac.compare_digest(stored_hmac, expected_hmac):
+                        problems.append(f"{i}: sealed perpetrator note HMAC invalid")
+
+        if a.head is not None and (
+            not a.head.strip()
+            or not has_audit
+            or not audit.execute("SELECT 1 FROM audit_chain WHERE entry_hash = ?", (a.head.strip(),)).fetchone()
         ):
             problems.append("the published head hash is not in this chain: history was rewritten")
 

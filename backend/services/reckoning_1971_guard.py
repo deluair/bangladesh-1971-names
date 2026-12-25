@@ -1261,7 +1261,10 @@ _EXPLOIT_PAYLOAD_RE = re.compile(
 
 # Living-person PII patterns (BD mobile in ASCII or Bengali digits, email, BD 10/13/17-digit NID)
 _BD_PHONE_RE = re.compile(
-    r"(?<![0-9০-৯])(?:(?:\+?\s*(?:88|৮৮)[\s\-]?)?[0০]|\+?\s*(?:880|৮৮০)[\s\-]*)[1১][\s\-]?[3-9৩-৯](?:[\s\-]?[0-9০-৯]){8}(?![0-9০-৯])"
+    r"(?<![0-9০-৯])"
+    r"(?:\(?\+?\s?(?:88|৮৮)[\s\-.)]{0,2}[0০]|\(?\+?\s?(?:880|৮৮০)[\s\-.)]{0,2}|\(?[0০])"
+    r"[1১][\s\-.)]{0,2}[3-9৩-৯][\s\-.)]{0,2}[0-9০-৯](?:[\s\-.]?[0-9০-৯]){7}"
+    r"(?![0-9০-৯])"
 )
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}\b")
 _BD_NID_LABELED_RE = re.compile(
@@ -1750,6 +1753,8 @@ def score_person_dedup_candidate(
 
     # 1. Father / spouse comparison
     rel_keys = (
+        "father_or_husband_name",
+        "father_or_husband_name_bn",
         "father_or_spouse",
         "father_spouse",
         "father_name",
@@ -2668,7 +2673,7 @@ def verify_1971_report(
                 days_after = (parsed_date - lib_date).days
                 chronology_detail["days_after_liberation"] = days_after
                 if claims_pak_killing and (
-                    (date_precision == "day" and days_after > POST_LIBERATION_TOLERANCE_DAYS)
+                    (date_precision in ("day", "month") and days_after > POST_LIBERATION_TOLERANCE_DAYS)
                     or (date_precision == "month" and parsed_date.year == 1972)
                 ):
                     flags.append("ANACHRONISTIC_POST_LIBERATION_DATE")
@@ -3449,6 +3454,22 @@ def evaluate_and_quarantine_submission(
     }
 
 
+def _validate_non_negative_int_count(value: Any, name: str) -> int:
+    if isinstance(value, bool):
+        raise TypeError(f"{name} must be a non-negative integer, not bool.")
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise ValueError(f"{name} must be a finite integer count, got {value!r}.")
+        val = int(value)
+    elif isinstance(value, int):
+        val = value
+    else:
+        raise TypeError(f"{name} must be an integer, got {type(value).__name__}.")
+    if val < 0:
+        raise ValueError("list1_count, list2_count, and overlap_count must be >= 0.")
+    return val
+
+
 def compute_chapman_mse(
     list1_count: int,
     list2_count: int,
@@ -3464,26 +3485,19 @@ def compute_chapman_mse(
       SE(N_hat)  = sqrt(Var(N_hat))
       CI_95      = [max(N_obs, N_hat - z * SE), N_hat + z * SE]  where z = 1.959963984540054
     """
-    if (
-        isinstance(list1_count, bool)
-        or isinstance(list2_count, bool)
-        or isinstance(overlap_count, bool)
-    ):
-        raise TypeError("Counts must be non-negative integers, not booleans.")
-    n1 = int(list1_count)
-    n2 = int(list2_count)
-    m = int(overlap_count)
+    n1 = _validate_non_negative_int_count(list1_count, "list1_count")
+    n2 = _validate_non_negative_int_count(list2_count, "list2_count")
+    m = _validate_non_negative_int_count(overlap_count, "overlap_count")
 
-    if n1 < 0 or n2 < 0 or m < 0:
-        raise ValueError("list1_count, list2_count, and overlap_count must be >= 0.")
     if m > min(n1, n2):
         raise ValueError(
             f"overlap_count ({m}) cannot exceed min(list1_count={n1}, list2_count={n2})."
         )
 
     observed_unique = n1 + n2 - m
-    n_hat = ((n1 + 1) * (n2 + 1)) / (m + 1) - 1.0
-    n_00 = max(0.0, n_hat - observed_unique)
+    # Compute n_00 directly to avoid catastrophic floating-point cancellation when n_hat ≈ observed_unique.
+    n_00 = ((n1 - m) * (n2 - m)) / (m + 1.0)
+    n_hat = observed_unique + n_00
     variance = ((n1 + 1) * (n2 + 1) * (n1 - m) * (n2 - m)) / (((m + 1) ** 2) * (m + 2))
     se = math.sqrt(max(0.0, variance))
 
@@ -3491,21 +3505,31 @@ def compute_chapman_mse(
     ci_95_low = max(float(observed_unique), n_hat - z_95 * se)
     ci_95_high = n_hat + z_95 * se
 
-    # Log-transformed Burnham/Chao 95% CI (preferred when overlap is small)
+    # Log-transformed Burnham (1987) / Chao (1987) 95% CI (preferred when overlap is small)
     if n_00 > 0.0 and variance > 0.0:
-        c_factor = math.exp(z_95 * math.sqrt(math.log(1.0 + variance / (n_00**2))))
-        ci_95_log_low = observed_unique + (n_00 / c_factor)
-        ci_95_log_high = observed_unique + (n_00 * c_factor)
+        log_term = math.log1p(variance / (n_00**2))
+        c_factor = math.exp(z_95 * math.sqrt(max(0.0, log_term)))
+        if math.isfinite(c_factor) and c_factor > 0.0:
+            ci_95_log_low = observed_unique + (n_00 / c_factor)
+            ci_95_log_high = observed_unique + (n_00 * c_factor)
+        else:
+            ci_95_log_low = float(observed_unique)
+            ci_95_log_high = ci_95_high
     else:
         ci_95_log_low = float(observed_unique)
         ci_95_log_high = float(observed_unique)
 
     sekar_deming_n_hat = (n1 * n2) / m if m > 0 else None
-    coverage_rate_pct = (observed_unique / n_hat * 100.0) if n_hat > 0 else 0.0
-    undocumented_share_pct = (n_00 / n_hat * 100.0) if n_hat > 0 else 0.0
+    if n_hat > 0.0:
+        coverage_rate_pct = round(observed_unique / n_hat * 100.0, 2)
+        undocumented_share_pct = round(max(0.0, 100.0 - coverage_rate_pct), 2)
+    else:
+        coverage_rate_pct = 0.0
+        undocumented_share_pct = 0.0
 
+    estimable = bool(n1 > 0 and n2 > 0)
     validity_warning: str | None = None
-    if n1 == 0 or n2 == 0:
+    if not estimable:
         validity_warning = "One or both lists are empty; capture-recapture cannot estimate missed events."
     elif m == 0:
         validity_warning = "Zero list overlap (m=0); Chapman estimate is an upper-bound approximation only."
@@ -3526,8 +3550,9 @@ def compute_chapman_mse(
         "ci_95_log_low": round(ci_95_log_low, 2),
         "ci_95_log_high": round(ci_95_log_high, 2),
         "sekar_deming_n_hat": round(sekar_deming_n_hat, 2) if sekar_deming_n_hat is not None else None,
-        "coverage_rate_pct": round(coverage_rate_pct, 2),
-        "undocumented_share_pct": round(undocumented_share_pct, 2),
+        "coverage_rate_pct": coverage_rate_pct,
+        "undocumented_share_pct": undocumented_share_pct,
+        "estimable": estimable,
         "method": "Chapman (1951) / Sekar-Deming (1949) with Seber (1970) variance",
         "validity_warning": validity_warning,
     }

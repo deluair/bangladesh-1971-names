@@ -12,13 +12,21 @@ test('toBengaliDigits and formatBnNumber convert ASCII digits while preserving p
   assert.equal(formatBnNumber(undefined, 'bn'), '');
 });
 
-test('fixed rounds decimal midpoints away from zero in both directions', () => {
+test('fixed rounds decimal midpoints away from zero and guards non-finite or edge inputs', () => {
   assert.equal(fixed(25.725, 2), '25.73');
   assert.equal(fixed(28.725, 2), '28.73');
   assert.equal(fixed(13.575, 2), '13.58');
   assert.equal(fixed(-25.725, 2), '-25.73');
   assert.equal(fixed(0.005, 2), '0.01');
+  assert.equal(fixed(-0.001, 2), '0.00');
+  assert.equal(fixed(-0, 2), '0.00');
   assert.equal(fixed(10, 0), '10');
+  assert.equal(fixed(Number.NaN, 2), '');
+  assert.equal(fixed(Number.POSITIVE_INFINITY, 2), '');
+  assert.equal(fixed(Number.NEGATIVE_INFINITY, 2), '');
+  assert.throws(() => fixed(1.5, -1), RangeError);
+  assert.throws(() => fixed(1.5, 21), RangeError);
+  assert.throws(() => fixed(1.5, 1.5), RangeError);
 });
 
 test('buildAdminNamesBn resolves Bangla upazila and union names with safe fallbacks', () => {

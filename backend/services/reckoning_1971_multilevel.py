@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -47,6 +48,7 @@ try:
         _EMAIL_RE,
         VALID_REPORT_TYPES,
         add_column,
+        normalize_bangla_martyr_name,
         redact_living_pii,
         required_setting,
         strip_unsafe_markup,
@@ -57,6 +59,7 @@ except ImportError:  # pragma: no cover - fallback when imported as backend.serv
         _EMAIL_RE,
         VALID_REPORT_TYPES,
         add_column,
+        normalize_bangla_martyr_name,
         redact_living_pii,
         required_setting,
         strip_unsafe_markup,
@@ -362,8 +365,13 @@ def parse_canonical_geo_key(canonical_key: str) -> dict[str, str]:
 # ── Real 64-District Hierarchy Loader & Validator ────────────────────────────
 
 
-@lru_cache(maxsize=4)
-def _load_hierarchy_cached(resolved_path: str) -> dict[str, Any]:
+def _file_cache_sig(path: Path) -> tuple[str, int, int]:
+    st = path.stat()
+    return str(path), st.st_mtime_ns, st.st_size
+
+
+@lru_cache(maxsize=8)
+def _load_hierarchy_cached(resolved_path: str, mtime_ns: int = 0, size: int = 0) -> dict[str, Any]:
     path = Path(resolved_path)
     if not path.exists():
         raise FileNotFoundError(
@@ -397,7 +405,7 @@ def _load_hierarchy_cached(resolved_path: str) -> dict[str, Any]:
 
 
 @lru_cache(maxsize=128)
-def _load_villages(shard_path: str) -> dict[str, tuple[str, str]]:
+def _load_villages(shard_path: str, mtime_ns: int = 0, size: int = 0) -> dict[str, tuple[str, str]]:
     """Village code -> (upazila, union), read from the list and never from the sender."""
     shard = json.loads(Path(shard_path).read_text(encoding="utf-8"))
     code, upazila, union = (shard["columns"].index(c) for c in ("id", "upazila", "union_or_ward"))
@@ -407,7 +415,12 @@ def _load_villages(shard_path: str) -> dict[str, tuple[str, str]]:
 def load_admin_hierarchy(hierarchy_path: str | Path | None = None) -> dict[str, Any]:
     """Load the compact 4-level admin hierarchy JSON built from real village shards."""
     path = get_hierarchy_path(hierarchy_path).resolve()
-    return _load_hierarchy_cached(str(path))["raw"]
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Admin hierarchy JSON not found at {path}. "
+            "Run tools/build_places.py first."
+        )
+    return _load_hierarchy_cached(*_file_cache_sig(path))["raw"]
 
 
 def validate_admin_location(
@@ -425,7 +438,12 @@ def validate_admin_location(
         raise ValueError(f"Invalid geo_level {geo_level!r}; expected one of {GEO_LEVELS}")
 
     path = get_hierarchy_path(hierarchy_path).resolve()
-    idx = _load_hierarchy_cached(str(path))
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Admin hierarchy JSON not found at {path}. "
+            "Run tools/build_places.py first."
+        )
+    idx = _load_hierarchy_cached(*_file_cache_sig(path))
 
     slug = str(district_slug or "").strip().lower()
     dist = idx["by_slug"].get(slug)
@@ -460,7 +478,8 @@ def validate_admin_location(
             raise ValueError(
                 "Valid settlement_id is required for village-level submission"
             )
-        place = _load_villages(str(path.parent / "villages-bn" / f"{slug}.json")).get(resolved_sid)
+        shard_file = path.parent / "villages-bn" / f"{slug}.json"
+        place = _load_villages(*_file_cache_sig(shard_file)).get(resolved_sid)
         if place is None:
             raise ValueError(f"Village {resolved_sid!r} is not in the place list for {dist['district_en']}")
         resolved_upz, resolved_union = place
@@ -547,15 +566,39 @@ def validate_nsum_fields(
 
 
 def compute_nsum_erased_rate(
-    total_households_1971: int | None,
-    erased_families_count: int | None,
+    total_households_1971: float | None,
+    erased_families_count: float | None,
 ) -> float | None:
     """Return zero-survivor erased-family proportion for a para, or None if unavailable."""
     if not total_households_1971 or erased_families_count is None:
         return None
     if total_households_1971 <= 0:
         return None
-    return round(erased_families_count / total_households_1971, 6)
+    rate = float(erased_families_count) / float(total_households_1971)
+    return round(max(0.0, min(1.0, rate)), 6)
+
+
+def compute_wilson_ci(
+    successes: float,
+    trials: float,
+    z: float = 1.959963984540054,
+) -> tuple[float | None, float | None]:
+    """Exact Wilson (1927) score confidence interval for a binomial proportion."""
+    if trials is None or successes is None:
+        return None, None
+    n = float(trials)
+    k = float(successes)
+    if not (math.isfinite(n) and math.isfinite(k)) or n <= 0.0:
+        return None, None
+    k = max(0.0, min(n, k))
+    p = k / n
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    center = (p + z2 / (2.0 * n)) / denom
+    half_width = (z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)) / denom
+    low = max(0.0, center - half_width)
+    high = min(1.0, center + half_width)
+    return round(low, 6), round(high, 6)
 
 
 # ── SQLite Connection & Schema Init ──────────────────────────────────────────
@@ -680,6 +723,10 @@ def submit_multilevel_report(
         raise TypeError("named_martyrs_count must be a non-negative integer")
     if named_martyrs_count < 0 or named_martyrs_count > MAX_ESTIMATED_KILLED:
         raise ValueError("named_martyrs_count out of valid range")
+    if report_type == "CONFIRMED_NO_KILLINGS_1971" and named_martyrs_count != 0:
+        raise ValueError(
+            "CONFIRMED_NO_KILLINGS_1971 reports must have named_martyrs_count == 0"
+        )
 
     raw_martyrs = payload.get("named_martyrs")
     if raw_martyrs is None:
@@ -722,6 +769,10 @@ def submit_multilevel_report(
                 clean_martyrs.append(entry)
     if clean_martyrs:
         named_martyrs_count = max(named_martyrs_count, len(clean_martyrs))
+    if estimated_killed is not None and estimated_killed < named_martyrs_count:
+        raise ValueError(
+            "estimated_killed cannot be less than named_martyrs_count"
+        )
 
     nsum_total, nsum_erased = validate_nsum_fields(
         payload.get("nsum_para_total_households_1971"),
@@ -991,11 +1042,48 @@ def read_sealed_perpetrator_note_for_review(
 # ── Anti-Double-Counting Hierarchical Rollup Engine ──────────────────────────
 
 
-def _dedup_key_estimate(values: list[int]) -> float:
+def _dedup_key_estimate(values: list[int] | list[float]) -> float:
     """Representative non-additive estimate across duplicate reports for ONE geo key."""
     if not values:
         return 0.0
     return float(statistics.median(values))
+
+
+def _extract_unique_martyr_identities(rows: list[dict[str, Any]]) -> int:
+    """Count distinct normalized named martyrs within a single canonical geo key.
+
+    Collapses honorific/orthographic variants (e.g. 'মোঃ আবদুল করিম' vs 'শহীদ আবদুল করীম')
+    while preserving two distinct victims who share a name when differing father/husband
+    names are recorded.
+    """
+    by_name: dict[str, set[str]] = defaultdict(set)
+    for item in rows:
+        raw_json = item.get("named_martyrs_json") or "[]"
+        try:
+            entries = json.loads(raw_json) if isinstance(raw_json, str) else list(raw_json)
+        except (TypeError, ValueError):
+            entries = []
+        for entry in entries:
+            if isinstance(entry, str):
+                name_str, guardian_str = entry, ""
+            elif isinstance(entry, dict):
+                name_str = str(entry.get("name") or entry.get("name_bn") or "").strip()
+                guardian_str = str(
+                    entry.get("father_or_husband_name") or entry.get("guardian_name") or ""
+                ).strip()
+            else:
+                continue
+            name_pk = normalize_bangla_martyr_name(name_str)["phonetic_key"]
+            if not name_pk:
+                continue
+            guardian_pk = normalize_bangla_martyr_name(guardian_str)["phonetic_key"]
+            by_name[name_pk].add(guardian_pk)
+
+    total = 0
+    for guardians in by_name.values():
+        non_empty = {g for g in guardians if g}
+        total += max(1, len(non_empty))
+    return total
 
 
 def compute_hierarchical_rollup(
@@ -1074,6 +1162,7 @@ def compute_hierarchical_rollup(
                    district_slug, district_en, district_bn,
                    upazila_en, union_en, settlement_id,
                    report_type, incident_date, estimated_killed, named_martyrs_count,
+                   named_martyrs_json,
                    nsum_para_total_households_1971, nsum_erased_families_count,
                    is_four_custodian, is_proxy_elder, verdict_tier
             FROM multilevel_reports
@@ -1095,20 +1184,32 @@ def compute_hierarchical_rollup(
     by_geo_event: dict[str, dict[str, Any]] = {}
     for key, grp in sorted(key_groups.items()):
         sample = grp[0]
+        has_zero_report = any(
+            i["report_type"] == "CONFIRMED_NO_KILLINGS_1971"
+            and str(i.get("verdict_tier") or "") != "TIER_5_FLAGGED_REJECTED"
+            for i in grp
+        )
+        non_zero_rows = [
+            i for i in grp if i["report_type"] != "CONFIRMED_NO_KILLINGS_1971"
+        ]
+        # Exclude synthetic 0 from CONFIRMED_NO_KILLINGS_1971 when positive killing reports exist
+        # in the same geo key so a conflicting zero-report never dilutes the killing median.
+        effective_killed_rows = non_zero_rows if non_zero_rows else grp
         killed_vals = [
             int(item["estimated_killed"])
-            for item in grp
+            for item in effective_killed_rows
             if item["estimated_killed"] is not None
         ]
 
         date_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for item in grp:
+        for item in effective_killed_rows:
             ev_date = str(item.get("incident_date") or "").strip()
             date_buckets[ev_date].append(item)
 
         dated_estimates: list[float] = []
         undated_estimate: float | None = None
-        dedup_named_martyrs = 0
+        dated_named_sum = 0
+        undated_named = 0
         distinct_event_dates: list[str] = []
 
         for ev_date, bucket in sorted(date_buckets.items()):
@@ -1118,10 +1219,12 @@ def compute_hierarchical_rollup(
                 if item["estimated_killed"] is not None
             ]
             b_named = [int(item.get("named_martyrs_count") or 0) for item in bucket]
+            b_unique_named = _extract_unique_martyr_identities(bucket)
+            b_max_named = max(max(b_named) if b_named else 0, b_unique_named)
             b_median = _dedup_key_estimate(b_killed) if b_killed else None
+            if b_median is not None and b_unique_named > 0:
+                b_median = max(b_median, float(b_unique_named))
             b_mean = round(sum(b_killed) / len(b_killed), 2) if b_killed else None
-            b_max_named = max(b_named) if b_named else 0
-            dedup_named_martyrs += b_max_named
 
             event_bucket_key = f"{key}|{ev_date or 'undated'}"
             by_geo_event[event_bucket_key] = {
@@ -1140,11 +1243,19 @@ def compute_hierarchical_rollup(
 
             if ev_date:
                 distinct_event_dates.append(ev_date)
+                dated_named_sum += b_max_named
                 if b_median is not None:
                     dated_estimates.append(b_median)
             else:
+                undated_named = max(undated_named, b_max_named)
                 if b_median is not None:
                     undated_estimate = b_median
+
+        key_unique_named = _extract_unique_martyr_identities(effective_killed_rows)
+        reconciled_named_counts = (
+            max(dated_named_sum, undated_named) if dated_named_sum > 0 else undated_named
+        )
+        dedup_named_martyrs = max(reconciled_named_counts, key_unique_named)
 
         if dated_estimates:
             dated_sum = round(sum(dated_estimates), 2)
@@ -1160,6 +1271,22 @@ def compute_hierarchical_rollup(
         else:
             deduplicated_killed = None
             incident_count = max(1, len(distinct_event_dates))
+
+        if deduplicated_killed is not None and key_unique_named > 0:
+            deduplicated_killed = round(
+                max(deduplicated_killed, float(key_unique_named)), 2
+            )
+
+        has_positive_evidence = bool(
+            non_zero_rows
+            and (
+                (deduplicated_killed is not None and deduplicated_killed > 0)
+                or dedup_named_martyrs > 0
+                or len(non_zero_rows) > 0
+            )
+        )
+        has_zero_killing_conflict = bool(has_zero_report and has_positive_evidence)
+        is_confirmed_zero = bool(has_zero_report and not has_positive_evidence)
 
         by_canonical_key[key] = {
             "geo_level": sample["geo_level"],
@@ -1178,11 +1305,8 @@ def compute_hierarchical_rollup(
             "deduplicated_killed": deduplicated_killed,
             "max_killed": max(killed_vals) if killed_vals else None,
             "deduplicated_named_martyrs": dedup_named_martyrs,
-            "is_confirmed_zero": any(
-                i["report_type"] == "CONFIRMED_NO_KILLINGS_1971"
-                and str(i.get("verdict_tier") or "") != "TIER_5_FLAGGED_REJECTED"
-                for i in grp
-            ),
+            "is_confirmed_zero": is_confirmed_zero,
+            "has_zero_killing_conflict": has_zero_killing_conflict,
         }
 
     # 1) Strictly level-separated summaries (never summed across levels).
@@ -1220,8 +1344,34 @@ def compute_hierarchical_rollup(
             if r["nsum_para_total_households_1971"] is not None
             and r["nsum_erased_families_count"] is not None
         ]
-        nsum_hh = sum(int(r["nsum_para_total_households_1971"]) for r in nsum_rows)
-        nsum_erased = sum(int(r["nsum_erased_families_count"]) for r in nsum_rows)
+        # Deduplicate NSUM estimates per canonical_geo_key via median so duplicate
+        # reports from the same para/village do not multiply households or bias the rate.
+        nsum_by_key: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for nr in nsum_rows:
+            nsum_by_key[str(nr["canonical_geo_key"])].append(nr)
+        nsum_hh_dedup = 0.0
+        nsum_erased_dedup = 0.0
+        for key_nsum_rows in nsum_by_key.values():
+            key_hh = _dedup_key_estimate(
+                [int(r["nsum_para_total_households_1971"]) for r in key_nsum_rows]
+            )
+            key_er = min(
+                key_hh,
+                _dedup_key_estimate(
+                    [int(r["nsum_erased_families_count"]) for r in key_nsum_rows]
+                ),
+            )
+            nsum_hh_dedup += key_hh
+            nsum_erased_dedup += key_er
+        nsum_hh_out: int | float = (
+            int(nsum_hh_dedup) if nsum_hh_dedup.is_integer() else round(nsum_hh_dedup, 2)
+        )
+        nsum_erased_out: int | float = (
+            int(nsum_erased_dedup)
+            if nsum_erased_dedup.is_integer()
+            else round(nsum_erased_dedup, 2)
+        )
+        wilson_lo, wilson_hi = compute_wilson_ci(nsum_erased_dedup, nsum_hh_dedup)
 
         by_level[level] = {
             "level_label_bn": GEO_LEVEL_LABELS_BN[level],
@@ -1245,9 +1395,12 @@ def compute_hierarchical_rollup(
         }
         nsum_by_level[level] = {
             "nsum_report_count": len(nsum_rows),
-            "total_households_1971": nsum_hh,
-            "erased_families_count": nsum_erased,
-            "pooled_erased_rate": compute_nsum_erased_rate(nsum_hh, nsum_erased),
+            "unique_geo_keys": len(nsum_by_key),
+            "total_households_1971": nsum_hh_out,
+            "erased_families_count": nsum_erased_out,
+            "pooled_erased_rate": compute_nsum_erased_rate(nsum_hh_dedup, nsum_erased_dedup),
+            "wilson_ci_95_low": wilson_lo,
+            "wilson_ci_95_high": wilson_hi,
         }
 
     # 2) Build geographic containment sets for vertical anti-double-counting.
@@ -1425,6 +1578,7 @@ __all__ = [
     "compute_hierarchical_rollup",
     "compute_nsum_erased_rate",
     "compute_perpetrator_note_seal",
+    "compute_wilson_ci",
     "get_hierarchy_path",
     "get_multilevel_db_path",
     "init_multilevel_db",

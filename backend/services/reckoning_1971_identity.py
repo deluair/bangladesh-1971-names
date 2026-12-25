@@ -422,7 +422,7 @@ def verify_identity_token(token: str | None) -> dict[str, Any] | None:
         return None
 
     exp = claims.get("exp")
-    if not isinstance(exp, (int, float)) or _now_epoch() > float(exp):
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)) or _now_epoch() > float(exp):
         return None
 
     method = str(claims.get("verification_method") or "").strip()
@@ -951,14 +951,23 @@ def verify_email_otp(
 
         # Count the guess before checking it, so parallel guesses cannot pass the limit.
         counted = conn.execute(
-            "UPDATE identity_email_otps SET attempts = attempts + 1 WHERE id = ? AND attempts < ?",
+            "UPDATE identity_email_otps SET attempts = attempts + 1 "
+            "WHERE id = ? AND attempts < ? AND consumed = 0",
             (row_id, OTP_MAX_ATTEMPTS),
         ).rowcount
-        new_attempts = int(
-            conn.execute("SELECT attempts FROM identity_email_otps WHERE id = ?", (row_id,)).fetchone()[0]
-        )
+        row_after = conn.execute(
+            "SELECT attempts, consumed FROM identity_email_otps WHERE id = ?", (row_id,)
+        ).fetchone()
+        new_attempts = int(row_after["attempts"])
+        was_consumed = int(row_after["consumed"])
         conn.commit()
         if counted != 1:
+            if was_consumed:
+                return {
+                    "verified": False,
+                    "error": "OTP_ALREADY_USED",
+                    "message_bn": "এই কোডটি ইতিমধ্যে ব্যবহৃত হয়েছে। নতুন কোড পাঠান।",
+                }
             return {
                 "verified": False,
                 "error": "OTP_LOCKED",

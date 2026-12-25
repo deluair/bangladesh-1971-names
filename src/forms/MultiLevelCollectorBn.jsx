@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { toBengaliDigits } from '../utils/formatNumber';
+import { fixed, toBengaliDigits } from '../utils/formatNumber';
 import HumanIdentityGateBn from './HumanIdentityGateBn';
 import { buildAdminNamesBn, placeSearchKey } from '../utils/adminNames1971Bn';
 
@@ -1518,7 +1518,7 @@ export default function MultiLevelCollectorBn({
       };
     }
     if (total !== null && erased !== null) {
-      const pct = ((erased / total) * 100).toFixed(1);
+      const pct = fixed((erased / total) * 100, 1);
       return { valid: true, ratePctBn: `${toBengaliDigits(pct)}%`, errorBn: '' };
     }
     return { valid: true, ratePctBn: '', errorBn: '' };
@@ -1827,9 +1827,20 @@ export default function MultiLevelCollectorBn({
         reportType === 'CONFIRMED_NO_KILLINGS_1971'
           ? 0
           : parseOptionalInt(estimatedKilledRaw);
-      if (Number.isNaN(estimatedKilled)) {
-        setFormError('আনুমানিক শহীদ সংখ্যায় শুধু পূর্ণ সংখ্যা লিখুন।');
+      if (Number.isNaN(estimatedKilled) || (estimatedKilled !== null && estimatedKilled > 100000)) {
+        setFormError('আনুমানিক শহীদ সংখ্যা ০ থেকে ১,০০,০০০-এর মধ্যে পূর্ণ সংখ্যায় লিখুন।');
         return;
+      }
+
+      if (reportType !== 'CONFIRMED_NO_KILLINGS_1971') {
+        for (const victim of namedVictimsList) {
+          if (!victim.name.trim()) continue;
+          const ageNum = parseOptionalInt(victim.age_1971);
+          if (Number.isNaN(ageNum) || (ageNum !== null && ageNum > 120)) {
+            setFormError('শহীদের বয়স ০ থেকে ১২০-এর মধ্যে শুধু সংখ্যায় লিখুন, অথবা ঘরটি খালি রাখুন।');
+            return;
+          }
+        }
       }
 
       const cleanedNamedMartyrs =
@@ -1844,18 +1855,25 @@ export default function MultiLevelCollectorBn({
                   ...(v.father_or_husband_name.trim()
                     ? { father_or_husband_name: v.father_or_husband_name.trim() }
                     : {}),
-                  ...(ageNum !== null && !Number.isNaN(ageNum) ? { age_1971: ageNum } : {}),
+                  ...(ageNum !== null && !Number.isNaN(ageNum) && ageNum <= 120
+                    ? { age_1971: ageNum }
+                    : {}),
                   ...(v.occupation.trim() ? { occupation: v.occupation.trim() } : {}),
                   ...(v.gender ? { gender: v.gender } : {}),
                 };
               });
 
-      const namedMartyrsCount = Math.max(
-        parseOptionalInt(namedMartyrsRaw) ?? 0,
-        cleanedNamedMartyrs.length,
-      );
-      if (Number.isNaN(namedMartyrsCount)) {
+      const parsedNamedRaw = parseOptionalInt(namedMartyrsRaw);
+      if (Number.isNaN(parsedNamedRaw) || (parsedNamedRaw !== null && parsedNamedRaw > 100000)) {
         setFormError('নাম-জানা শহীদ সংখ্যায় শুধু পূর্ণ সংখ্যা লিখুন।');
+        return;
+      }
+      const namedMartyrsCount =
+        reportType === 'CONFIRMED_NO_KILLINGS_1971'
+          ? 0
+          : Math.max(parsedNamedRaw ?? 0, cleanedNamedMartyrs.length);
+      if (estimatedKilled !== null && estimatedKilled < namedMartyrsCount) {
+        setFormError('আনুমানিক শহীদ সংখ্যা নাম-জানা শহীদের সংখ্যার চেয়ে কম হতে পারে না।');
         return;
       }
 

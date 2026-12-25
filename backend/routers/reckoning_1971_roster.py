@@ -1693,7 +1693,7 @@ def submit_roster_report(request: Request, payload: RosterSubmissionRequest) -> 
     phone_hash = identity["phone_hash"]
     verification_method = identity["verification_method"]
     custodian_org = identity["custodian_org"]
-    daily_target_key = f"village:{(payload.settlement_id or payload.village_id or '').strip().lower()}"
+    daily_target_key = f"village:{payload.settlement_id.strip().lower()}"
     try:
         check_daily_submission_quota(
             _get_identity_db_path(),
@@ -2543,15 +2543,26 @@ def get_chapman_estimator(request: Request) -> dict[str, Any]:
         live = _query_live_counts(conn)
         sub_cols = _table_columns(conn, "submissions")
         tier_col = "verdict_tier" if "verdict_tier" in sub_cols else "tier"
+        active_mod_clause = (
+            "COALESCE(moderation_status, 'pending_review') NOT IN ('suppressed', 'rejected')"
+            if "moderation_status" in sub_cols
+            else "1=1"
+        )
         n2_citizen = int(live["villages_with_submissions"])
-        m2_overlap = int(
+        raw_m2_overlap = int(
             conn.execute(
                 f"""
                 SELECT COUNT(DISTINCT settlement_id) FROM submissions
-                WHERE {tier_col} IN ('TIER_1_CORROBORATED_ARCHIVE', 'TIER_2_PLAUSIBLE_CORROBORATED')
+                WHERE {tier_col} IN (
+                    'TIER_1_CORROBORATED_ARCHIVE',
+                    'TIER_1_CORROBORATED_PRIMARY',
+                    'TIER_2_PLAUSIBLE_CORROBORATED'
+                )
+                  AND {active_mod_clause}
                 """
             ).fetchone()[0]
         )
+        m2_overlap = min(raw_m2_overlap, archive_documented, n2_citizen)
         mse = _call_guard(
             compute_chapman_mse,
             conn=conn,
@@ -3135,6 +3146,9 @@ def get_admin_moderation_queue(
 
     source_filter = (source or "").strip().lower()
     items: list[dict[str, Any]] = []
+    # Fetch enough rows across sources so global priority sorting (appeals -> verified -> newest)
+    # and cross-table pagination never drop or mis-order queued records.
+    fetch_cap = min(max(limit + offset, 5000), 100_000)
 
     if source_filter in ("", "all", "multilevel") and _should_query_multilevel_db():
         ml_path = _get_multilevel_db_path()
@@ -3163,9 +3177,9 @@ def get_admin_moderation_queue(
                 FROM multilevel_reports
                 {ml_where}
                 ORDER BY created_at DESC, rowid DESC
-                LIMIT ? OFFSET ?
+                LIMIT ?
                 """,
-                [*ml_params, limit, offset],
+                [*ml_params, fetch_cap],
             ).fetchall()
             for r in rows:
                 rid = str(r["report_id"])
@@ -3233,9 +3247,9 @@ def get_admin_moderation_queue(
                 FROM submissions
                 {r_where}
                 ORDER BY created_at DESC, rowid DESC
-                LIMIT ? OFFSET ?
+                LIMIT ?
                 """,
-                [*r_params, limit, offset],
+                [*r_params, fetch_cap],
             ).fetchall()
             for r in rows:
                 rid = str(r["rid"])
@@ -3282,17 +3296,21 @@ def get_admin_moderation_queue(
             1 if item.get("has_open_appeal") else 0,
             1 if item.get("has_verified_contact") else 0,
             item.get("created_at", ""),
+            str(item.get("record_id", "")),
         ),
         reverse=True,
     )
-    items = items[:limit]
+    total_count = len(items)
+    total_pending = sum(1 for i in items if i["moderation_status"] in PENDING_MODERATION_STATUSES)
+    items = items[offset : offset + limit]
 
     return JSONResponse(
         status_code=200,
         headers={"Cache-Control": "no-store"},
         content={
             "count": len(items),
-            "pending_count": sum(1 for i in items if i["moderation_status"] in PENDING_MODERATION_STATUSES),
+            "total_count": total_count,
+            "pending_count": total_pending,
             "open_appeals_count": len(open_appeals),
             "open_appeals": open_appeals,
             "items": items,

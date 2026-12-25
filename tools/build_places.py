@@ -48,7 +48,12 @@ def _validate_coords(line_no: int, lat_raw: str, lon_raw: str) -> str | None:
 
 def build_places(csv_path: str | Path, out_dir: Path = OUT) -> dict[str, int]:
     with open(csv_path, encoding="utf-8-sig", newline="") as f:
-        rows = [{k.strip(): (v or "").strip() for k, v in r.items() if k} for r in csv.DictReader(f)]
+        reader = csv.DictReader(f)
+        headers = {h.strip() for h in (reader.fieldnames or []) if h}
+        missing_headers = [c for c in NEEDED if c not in headers]
+        if missing_headers:
+            raise ValueError(f"Missing required CSV columns: {', '.join(missing_headers)}")
+        rows = [{k.strip(): (v or "").strip() for k, v in r.items() if k} for r in reader]
 
     errors, codes = [], set()
     for n, r in enumerate(rows, 2):
@@ -76,10 +81,12 @@ def build_places(csv_path: str | Path, out_dir: Path = OUT) -> dict[str, int]:
     for r in rows:
         slug = re.sub(r"[^a-z0-9]+", "-", r["district_en"].lower()).strip("-")
         d = tree.setdefault(slug, {"slug": slug, "district_en": r["district_en"], "district_bn": r["district_bn"], "u": {}})
-        u = d["u"].setdefault(r["upazila_en"], {"upazila_en": r["upazila_en"], "upazila_bn": r["upazila_bn"], "n": {}})
-        w = u["n"].setdefault(r["union_en"], {"union_en": r["union_en"], "union_bn": r["union_bn"], "settlement_count": 0})
+        upz_key = r["upazila_en"].lower()
+        u = d["u"].setdefault(upz_key, {"upazila_en": r["upazila_en"], "upazila_bn": r["upazila_bn"], "n": {}})
+        uni_key = r["union_en"].lower()
+        w = u["n"].setdefault(uni_key, {"union_en": r["union_en"], "union_bn": r["union_bn"], "settlement_count": 0})
         w["settlement_count"] += 1
-        villages.setdefault(slug, []).append([r["village_code"], r["village_bn"], r["village_en"], r["union_en"], r["upazila_en"]])
+        villages.setdefault(slug, []).append([r["village_code"], r["village_bn"], r["village_en"], w["union_en"], u["upazila_en"]])
 
     districts = []
     for d in tree.values():

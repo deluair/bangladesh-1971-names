@@ -46,9 +46,14 @@ def export_geojson(csv_path: str | Path, db_path: str | Path) -> tuple[dict, int
         ).fetchone()
         rows = (
             conn.execute(
-                "SELECT settlement_id, COALESCE(SUM(json_array_length(named_martyrs_json)), 0) "
+                "SELECT settlement_id, "
+                "COALESCE(SUM(CASE WHEN json_valid(named_martyrs_json) "
+                "AND json_type(named_martyrs_json) = 'array' "
+                "THEN json_array_length(named_martyrs_json) ELSE 0 END), 0) "
                 "FROM multilevel_reports "
-                "WHERE moderation_status = 'approved' AND settlement_id != '' "
+                "WHERE moderation_status = 'approved' "
+                "AND COALESCE(verdict_tier, '') != 'TIER_5_FLAGGED_REJECTED' "
+                "AND settlement_id != '' "
                 "GROUP BY settlement_id ORDER BY settlement_id"
             ).fetchall()
             if has_table

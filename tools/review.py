@@ -9,10 +9,20 @@ import argparse
 import difflib
 import json
 import os
+import sys
 import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+_BACKEND_DIR = Path(__file__).resolve().parents[1] / "backend"
+if str(_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_DIR))
+
+try:
+    from services.reckoning_1971_guard import normalize_bangla_martyr_name
+except ImportError:  # pragma: no cover
+    normalize_bangla_martyr_name = None
 
 
 def sanitize_terminal_text(value) -> str:
@@ -30,7 +40,16 @@ def show(*parts) -> None:
 
 
 def key(name: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFC", str(name or "")) if c.isalnum() or unicodedata.category(c).startswith("M"))
+    """Phonetic/orthographic key for same-district similar-name hints (never auto-merges)."""
+    text = str(name or "")
+    if normalize_bangla_martyr_name is not None:
+        phonetic = normalize_bangla_martyr_name(text)["phonetic_key"]
+        if phonetic:
+            text = phonetic
+    return "".join(
+        c for c in unicodedata.normalize("NFC", text)
+        if c.isalnum() or unicodedata.category(c).startswith("M")
+    )
 
 
 def _read_admin_token(root: Path) -> str:
@@ -75,12 +94,19 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit("Missing BDFACTS_1971_ADMIN_TOKEN (set env or run: python3 tools/new_env.py).")
 
     if a.action == "list":
-        items, appeals = [], []
+        items, appeals, seen_rids = [], [], set()
         while True:
             page = _call(a.server, token, f"/admin/queue?limit=200&offset={len(items)}")
             appeals = page["open_appeals"]
-            items += page["items"]
-            if len(page["items"]) < 200:
+            batch = page["items"]
+            added = 0
+            for item in batch:
+                rid = item.get("record_id")
+                if rid not in seen_rids:
+                    seen_rids.add(rid)
+                    items.append(item)
+                    added += 1
+            if len(batch) < 200 or added == 0:
                 break
         for ap_ in appeals:
             show("APPEAL FROM A FAMILY:", ap_["record_id"], "|", ap_["reason_text"])
