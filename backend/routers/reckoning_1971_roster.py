@@ -28,7 +28,6 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from services.reckoning_1971_guard import (
     add_column,
-    required_setting,
     check_duplicate_or_brigade,
     check_rate_limits,
     compute_chapman_mse,
@@ -39,8 +38,11 @@ from services.reckoning_1971_guard import (
     load_settlement_by_id,
     normalize_for_fingerprint,
     record_rate_event,
+    redact_living_pii,
+    required_setting,
     sanitize_submission,
     search_settlements,
+    strip_unsafe_markup,
     verify_1971_report,
     verify_challenge,
 )
@@ -61,7 +63,6 @@ from services.reckoning_1971_identity import (
     verify_turnstile_token,
 )
 from services.reckoning_1971_multilevel import (
-    validate_admin_location,
     PENDING_MODERATION_STATUSES,
     compute_hierarchical_rollup,
     get_hierarchy_path,
@@ -69,6 +70,7 @@ from services.reckoning_1971_multilevel import (
     init_multilevel_db,
     multilevel_db_connection,
     submit_multilevel_report,
+    validate_admin_location,
 )
 from services.reckoning_1971_solicit import (
     DEFAULT_RECRUITMENT_CHANNEL,
@@ -791,17 +793,14 @@ _ADJUDICATION_ACTION_TO_STATUS: dict[str, str] = {
     "suppress": "suppressed",
 }
 
-_PHONE_SCRUB_RE = re.compile(r"(?:\+?88)?01[3-9]\d{8}")
-_EMAIL_SCRUB_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-
-
 def _clean_appeal_text(value: str | None, max_len: int = 2000) -> str:
-    text = _clean_plain_text(value, max_len)
-    if not text:
+    raw = str(value or "")[: max_len * 4].strip()
+    if not raw:
         return ""
-    text = _PHONE_SCRUB_RE.sub("[সংরক্ষিত]", text)
-    text = _EMAIL_SCRUB_RE.sub("[সংরক্ষিত]", text)
-    return text[:max_len].strip()
+    stripped, _ = strip_unsafe_markup(raw)
+    redacted, _ = redact_living_pii(stripped)
+    cleaned = " ".join(redacted.split())
+    return cleaned[:max_len].strip()
 
 
 def _get_audit_db_path() -> Path:

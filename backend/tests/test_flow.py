@@ -28,7 +28,12 @@ def queue():
 
 
 def verify():
-    return subprocess.run([sys.executable, str(ROOT / "tools" / "verify.py")], capture_output=True, text=True)
+    return subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "verify.py")],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
 
 
 def test_name_is_stored_exactly_and_waits_for_an_editor():

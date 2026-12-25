@@ -48,7 +48,7 @@ Open http://127.0.0.1:8000. Put your organisation's name in `src/main.jsx`.
 
 ### Your own places
 
-Copy `data/places.example.csv` to `data/places.csv`, fill in your area and run `build_places.py` on it. Each village needs a code of its own: at least four letters, digits, `-` or `_`. The national village list is not included; we have not yet confirmed that we may redistribute it.
+Copy `data/places.example.csv` to `data/places.csv`, fill in your area and run `build_places.py` on it. Each village needs a code of its own: 4 to 80 ASCII letters, digits, `-` or `_` (validated by `build_places.py`, along with optional `lat`/`lon` bounds). Rebuilding removes stale district shards from `public/data/reckoning-1971/villages-bn/`. The national village list is not included; we have not yet confirmed that we may redistribute it.
 
 ### Editors
 
@@ -106,14 +106,51 @@ No model can recover a name that nobody was asked about. That part has to happen
 
 ## For developers
 
-FastAPI and SQLite on the server, React in the browser.
+FastAPI and SQLite on the server, React 19 and Vite in the browser, and five standalone Python CLI tools under `tools/`.
+
+```mermaid
+flowchart LR
+    Browser["Browser (React 19 forms + offline draft queue)"] -->|"POST /multilevel-submit, /takedown, /auth/*"| API["FastAPI (backend/app.py: 256 KB body cap, headers, rate limits)"]
+    API -->|"Validate 4-level place + scrub PII + HMAC seal"| DB["SQLite (multilevel_reports, audit_chain, takedown_appeals, private_submitter_contacts)"]
+    Places["data/places.csv"] -->|"tools/build_places.py"| JSON["public/data/reckoning-1971 (hierarchy + district shards)"]
+    JSON --> Browser
+    JSON --> API
+    Editor["Editor terminal (tools/review.py)"] -->|"X-Admin-Token (/admin/queue, /admin/adjudicate)"| API
+    DB -->|"tools/verify.py (hash chain + content SHA-256)"| Audit["Published head hash"]
+    DB -->|"tools/map.py (approved villages only)"| GeoJSON["GeoJSON points"]
+```
+
+### Active API routes
+
+`backend/app.py` mounts only the routes required by this self-hosted tool under `/api/1971-roster`:
+
+| Method & Path | Purpose |
+|---|---|
+| `GET /auth/config` | Public auth capability metadata (desk email, Turnstile/Google/OTP flags; no secrets) |
+| `POST /auth/request-otp`, `/auth/verify-otp` | Optional 6-digit single-use email OTP (5-attempt lockout) |
+| `POST /auth/verify-google`, `/auth/verify-partner` | Optional Google ID-token or partner custodian code verification |
+| `POST /multilevel-submit` | Submit a district, upazila, union, or village report (`pending_review`, returns one-time withdrawal code) |
+| `GET /multilevel-summary` | Approved-only, level-separated hierarchical rollup (anti-double-counting) |
+| `GET /audit-chain/checkpoint` | Read-only SHA-256 audit chain head hash and verification status |
+| `POST /takedown` | Instant withdrawal via secret code, or priority family appeal ticket |
+| `GET /admin/queue`, `POST /admin/adjudicate` | Token-gated (`X-Admin-Token`) editor queue and `approve`/`reject`/`suppress` decisions |
+
+### Local verification
+
+Run the full local check (privacy/workflow guard, `ruff` lint, example place build, Python `pytest` suite, Node JS utility tests, and Vite production build):
+
+```bash
+bash scripts/verify.sh
+```
+
+Or run backend tests directly (requires example places built via `tools/build_places.py`):
 
 ```bash
 cd backend
 uv run --with-requirements requirements.txt --with pytest --with httpx pytest tests
 ```
 
-The tests need the example places from the setup steps. Some server code, and the `BDFACTS_` prefix on some settings, come from the larger BDFacts archive; `backend/app.py` lists the routes this tool uses.
+Some server code, and the `BDFACTS_` prefix on some settings, come from the larger BDFacts archive; `backend/app.py` lists the routes this tool uses.
 
 ### Security
 

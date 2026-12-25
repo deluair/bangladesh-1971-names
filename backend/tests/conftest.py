@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT / "tools"))
 db = str(Path(tempfile.mkdtemp()) / "test.db")
 for name in ("BDFACTS_1971_ADMIN_TOKEN", "BDFACTS_1971_SEAL_SECRET", "RECKONING_1971_IDENTITY_HMAC_SECRET",
              "RECKONING_1971_IDENTITY_SALT", "ROSTER_1971_HASH_SALT"):

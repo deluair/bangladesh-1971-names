@@ -240,6 +240,7 @@ function isDraftReadyForSubmit(payload) {
   if (
     !String(payload.narrative_bn || '').trim() &&
     !String(payload.plaque_or_document_citation_bn || '').trim() &&
+    !(Array.isArray(payload.named_martyrs) && payload.named_martyrs.length > 0) &&
     payload.report_type !== 'CONFIRMED_NO_KILLINGS_1971'
   ) {
     return false;
@@ -2511,17 +2512,26 @@ export default function MultiLevelCollectorBn({
                     </option>
                   ))}
                 </select>
-                {selectedDistrict && (
-                  <span className="mlc-hint">
-                    বিভাগ: {selectedDistrict.division_bn} · ১৯৭১ সেক্টর:{' '}
-                    {selectedDistrict.sector_1971
-                      ? toBengaliDigits(selectedDistrict.sector_1971_bn ?? selectedDistrict.sector_1971)
-                      : MISSING_BN}
-                    {selectedDistrict.liberation_date
-                      ? ` · মুক্ত: ${toBengaliDigits(selectedDistrict.liberation_date)}`
-                      : ''}
-                  </span>
-                )}
+                {selectedDistrict &&
+                  (selectedDistrict.division_bn ||
+                    selectedDistrict.sector_1971 ||
+                    selectedDistrict.liberation_date) && (
+                    <span className="mlc-hint">
+                      {[
+                        selectedDistrict.division_bn
+                          ? `বিভাগ: ${selectedDistrict.division_bn}`
+                          : '',
+                        selectedDistrict.sector_1971
+                          ? `১৯৭১ সেক্টর: ${toBengaliDigits(selectedDistrict.sector_1971_bn ?? selectedDistrict.sector_1971)}`
+                          : '',
+                        selectedDistrict.liberation_date
+                          ? `মুক্ত: ${toBengaliDigits(selectedDistrict.liberation_date)}`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  )}
               </div>
 
               {/* Upazila (Levels 2, 3, 4) */}

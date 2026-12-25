@@ -13,7 +13,9 @@ def client_key(request: Request) -> str:
         ip = ipaddress.ip_address(raw)
     except ValueError:
         return "unknown"
-    return str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 else str(ip)
+    if ip.version == 6 and ip.ipv4_mapped is None:
+        return str(ipaddress.ip_network((ip, 64), strict=False))
+    return str(getattr(ip, "ipv4_mapped", None) or ip)
 
 
 limiter = Limiter(key_func=client_key)

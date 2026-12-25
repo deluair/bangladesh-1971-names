@@ -410,6 +410,7 @@ export default function HumanIdentityGateBn({
       .catch(() => {
         if (cancelled) return;
         setConfig((prev) => ({ ...prev, loaded: true }));
+        setActiveTab((prev) => (prev === 'email' ? 'partner' : prev));
       });
 
     return () => {
@@ -974,18 +975,16 @@ export default function HumanIdentityGateBn({
         </div>
       )}
 
-      <div className="hig-desk-bar">
-        <span>
-          সাংবাদিক, গবেষক ও প্রতিষ্ঠানের সরাসরি যোগাযোগ:{' '}
-          <a
-            className="hig-desk-link"
-            href={`mailto:${config.desk_email || DEFAULT_DESK_EMAIL}`}
-            lang="en"
-          >
-            {config.desk_email || DEFAULT_DESK_EMAIL}
-          </a>
-        </span>
-      </div>
+      {config.desk_email && (
+        <div className="hig-desk-bar">
+          <span>
+            সাংবাদিক, গবেষক ও প্রতিষ্ঠানের সরাসরি যোগাযোগ:{' '}
+            <a className="hig-desk-link" href={`mailto:${config.desk_email}`} lang="en">
+              {config.desk_email}
+            </a>
+          </span>
+        </div>
+      )}
     </section>
   );
 }
