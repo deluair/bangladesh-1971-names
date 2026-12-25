@@ -5,6 +5,58 @@ const DEFAULT_DESK_EMAIL = '';
 const TURNSTILE_SCRIPT_ID = 'bdf-1971-human-check-script';
 const GOOGLE_GSI_SCRIPT_ID = 'bdf-1971-google-signin-script';
 
+// Google Identity Services (`window.google.accounts.id`) holds a single global callback per page.
+// Coordinate multiple mounted gate instances (e.g. quick card + multi-level form) so one does not
+// clobber the other's callback and a single credential only triggers one verification request.
+const googleGateSubscribers = new Set();
+let googleInitializedKey = '';
+
+async function dispatchGoogleCredential(authBaseUrl, response) {
+  const credential = response?.credential;
+  if (!credential) {
+    googleGateSubscribers.forEach((sub) => {
+      if (sub.authBaseUrl === authBaseUrl) {
+        sub.onError('গুগল থেকে যাচাই তথ্য পাওয়া যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+      }
+    });
+    return;
+  }
+  googleGateSubscribers.forEach((sub) => {
+    if (sub.authBaseUrl === authBaseUrl) sub.onStart();
+  });
+  try {
+    const res = await fetch(`${authBaseUrl}/verify-google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ id_token: credential }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.verified) {
+      const msg =
+        data?.detail?.message_bn ||
+        data?.message_bn ||
+        'গুগল যাচাই সম্পন্ন হয়নি। আবার চেষ্টা করুন, অথবা যাচাই ছাড়াই নাম জমা দিন।';
+      googleGateSubscribers.forEach((sub) => {
+        if (sub.authBaseUrl === authBaseUrl) sub.onError(msg);
+      });
+      return;
+    }
+    googleGateSubscribers.forEach((sub) => {
+      if (sub.authBaseUrl === authBaseUrl) sub.onVerified(data);
+    });
+  } catch {
+    googleGateSubscribers.forEach((sub) => {
+      if (sub.authBaseUrl === authBaseUrl) {
+        sub.onError('সার্ভারের সঙ্গে সংযোগ পাওয়া যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।');
+      }
+    });
+  } finally {
+    googleGateSubscribers.forEach((sub) => {
+      if (sub.authBaseUrl === authBaseUrl) sub.onDone();
+    });
+  }
+}
+
 function toAsciiDigits(value) {
   return String(value ?? '').replace(/[০-৯]/g, (ch) => String('০১২৩৪৫৬৭৮৯'.indexOf(ch)));
 }
@@ -476,47 +528,26 @@ export default function HumanIdentityGateBn({
     };
   }, [config.turnstile_site_key, resetKey, humanCheckKey]);
 
-  const handleGoogleCredential = useCallback(
-    async (response) => {
-      const credential = response?.credential;
-      if (!credential) {
-        setGoogleError('গুগল থেকে যাচাই তথ্য পাওয়া যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
-        return;
-      }
-      setGoogleBusy(true);
-      setGoogleError('');
-      try {
-        const res = await fetch(`${authBaseUrl}/verify-google`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({ id_token: credential }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.verified) {
-          const msg =
-            data?.detail?.message_bn ||
-            data?.message_bn ||
-            'গুগল যাচাই সম্পন্ন হয়নি। আবার চেষ্টা করুন, অথবা যাচাই ছাড়াই নাম জমা দিন।';
-          setGoogleError(msg);
-          return;
-        }
-        setIdentityToken(String(data.identity_token || ''));
-        setVerificationMethod('google_oauth');
-        setCustodianOrg('');
-        setMaskedContact(String(data.masked_email || data.display_name || 'গুগল অ্যাকাউন্ট'));
-      } catch {
-        setGoogleError('সার্ভারের সঙ্গে সংযোগ পাওয়া যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।');
-      } finally {
-        setGoogleBusy(false);
-      }
-    },
-    [authBaseUrl],
-  );
-
   // Render Google 1-tap button automatically when google_client_id is configured
   useEffect(() => {
     if (activeTab !== 'google' || !config.google_client_id || identityToken) return undefined;
     let cancelled = false;
+    const subscriber = {
+      authBaseUrl,
+      onStart: () => {
+        setGoogleBusy(true);
+        setGoogleError('');
+      },
+      onVerified: (data) => {
+        setIdentityToken(String(data.identity_token || ''));
+        setVerificationMethod('google_oauth');
+        setCustodianOrg('');
+        setMaskedContact(String(data.masked_email || data.display_name || 'গুগল অ্যাকাউন্ট'));
+      },
+      onError: (msg) => setGoogleError(msg),
+      onDone: () => setGoogleBusy(false),
+    };
+    googleGateSubscribers.add(subscriber);
 
     loadExternalScript(GOOGLE_GSI_SCRIPT_ID, 'https://accounts.google.com/gsi/client').then(
       (loaded) => {
@@ -525,10 +556,14 @@ export default function HumanIdentityGateBn({
         if (!gId || typeof gId.initialize !== 'function') return;
 
         googleButtonRef.current.innerHTML = '';
-        gId.initialize({
-          client_id: config.google_client_id,
-          callback: handleGoogleCredential,
-        });
+        const initKey = `${authBaseUrl}|${config.google_client_id}`;
+        if (googleInitializedKey !== initKey) {
+          gId.initialize({
+            client_id: config.google_client_id,
+            callback: (response) => dispatchGoogleCredential(authBaseUrl, response),
+          });
+          googleInitializedKey = initKey;
+        }
         gId.renderButton(googleButtonRef.current, {
           theme: 'outline',
           size: 'large',
@@ -542,8 +577,9 @@ export default function HumanIdentityGateBn({
 
     return () => {
       cancelled = true;
+      googleGateSubscribers.delete(subscriber);
     };
-  }, [activeTab, config.google_client_id, handleGoogleCredential, identityToken]);
+  }, [activeTab, authBaseUrl, config.google_client_id, identityToken]);
 
   // Notify parent whenever verification state changes
   useEffect(() => {

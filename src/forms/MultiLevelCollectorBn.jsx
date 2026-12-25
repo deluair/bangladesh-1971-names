@@ -1563,16 +1563,24 @@ export default function MultiLevelCollectorBn({
         report_type: reportType,
         incident_date: toAsciiDigits(incidentDate).trim(),
         estimated_killed: Number.isNaN(estParsed) ? null : estParsed,
-        named_martyrs_count: Number.isNaN(namedParsed) ? 0 : (namedParsed ?? 0),
-        named_martyrs: namedVictimsList
-          .filter((v) => v.name.trim())
-          .map((v) => ({
-            name: v.name.trim(),
-            father_or_husband_name: v.father_or_husband_name.trim(),
-            age_1971: toAsciiDigits(v.age_1971).trim(),
-            occupation: v.occupation.trim(),
-            gender: v.gender,
-          })),
+        named_martyrs_count:
+          reportType === 'CONFIRMED_NO_KILLINGS_1971'
+            ? 0
+            : Number.isNaN(namedParsed)
+              ? 0
+              : (namedParsed ?? 0),
+        named_martyrs:
+          reportType === 'CONFIRMED_NO_KILLINGS_1971'
+            ? []
+            : namedVictimsList
+                .filter((v) => v.name.trim())
+                .map((v) => ({
+                  name: v.name.trim(),
+                  father_or_husband_name: v.father_or_husband_name.trim(),
+                  age_1971: toAsciiDigits(v.age_1971).trim(),
+                  occupation: v.occupation.trim(),
+                  gender: v.gender,
+                })),
         nsum_para_total_households_1971: Number.isNaN(nsumTotalParsed) ? null : nsumTotalParsed,
         nsum_erased_families_count: Number.isNaN(nsumErasedParsed) ? null : nsumErasedParsed,
         nsum_erased_family_surnames_bn: nsumSurnamesBn.trim(),
@@ -2829,8 +2837,11 @@ export default function MultiLevelCollectorBn({
                   type="text"
                   inputMode="numeric"
                   className="mlc-input"
-                  value={namedMartyrsRaw}
+                  value={
+                    reportType === 'CONFIRMED_NO_KILLINGS_1971' ? '০' : namedMartyrsRaw
+                  }
                   onChange={(e) => setNamedMartyrsRaw(e.target.value)}
+                  disabled={reportType === 'CONFIRMED_NO_KILLINGS_1971'}
                   placeholder="যেমন: ১২"
                 />
               </div>

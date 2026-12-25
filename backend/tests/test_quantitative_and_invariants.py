@@ -541,3 +541,44 @@ def test_admin_queue_global_priority_and_pagination(isolated_db):
     all_returned = [x["record_id"] for x in p1["items"] + p2["items"] + p3["items"]]
     assert len(all_returned) == 5
     assert set(all_returned) == set(rids)
+
+
+def test_malformed_json_columns_never_crash_rollup_serializer_or_admin_queue(isolated_db):
+    r = _submit("নিরাপদ জেসন")
+    assert r.status_code == 201
+    rid = r.json()["report_id"]
+    assert _adjudicate(rid).status_code == 200
+
+    # Simulate corrupted non-array JSON scalars/objects in SQLite
+    with sqlite3.connect(str(isolated_db)) as conn:
+        conn.execute(
+            "UPDATE multilevel_reports SET named_martyrs_json = '123', source_urls_json = '{\"bad\":true}' WHERE report_id = ?",
+            (rid,),
+        )
+
+    rollup = ml.compute_hierarchical_rollup(db_path=isolated_db)
+    assert rollup["total_reports"] == 1
+    assert rollup["by_canonical_key"]["ADMIN:VIL:bagerhat:VIL_01_08_142_010"]["deduplicated_named_martyrs"] == 1
+
+    public_rows = ml.list_public_multilevel_reports(db_path=isolated_db)
+    assert len(public_rows) == 1
+    assert public_rows[0]["named_martyrs"] == []
+    assert public_rows[0]["source_urls"] == []
+
+    q = client.get(f"{API}/admin/queue?status=all", headers=ADMIN)
+    assert q.status_code == 200
+    row = next(item for item in q.json()["items"] if item["record_id"] == rid)
+    assert row["named_martyrs"] == []
+    assert row["source_urls"] == []
+
+
+def test_live_places_mount_serves_hierarchy_and_blocks_traversal():
+    res = client.get("/data/reckoning-1971/admin_hierarchy_4level.bn.json")
+    assert res.status_code == 200
+    assert res.headers["x-content-type-options"] == "nosniff"
+    body = res.json()
+    assert body["totals"]["districts"] >= 1
+    assert body["totals"]["settlements"] >= 1
+
+    trav = client.get("/data/reckoning-1971/../../../.env.example")
+    assert trav.status_code == 404

@@ -80,6 +80,11 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 router.routes = [r for r in router.routes if r.path.removeprefix(router.prefix).startswith(ROUTES)]
 app.include_router(router)
 
-dist = Path(__file__).resolve().parents[1] / "dist"
+root_dir = Path(__file__).resolve().parents[1]
+places_dir = root_dir / "public" / "data" / "reckoning-1971"
+if places_dir.is_dir():
+    app.mount("/data/reckoning-1971", StaticFiles(directory=places_dir))
+
+dist = root_dir / "dist"
 if dist.is_dir():
     app.mount("/", StaticFiles(directory=dist, html=True))

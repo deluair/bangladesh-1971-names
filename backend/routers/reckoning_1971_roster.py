@@ -3203,10 +3203,18 @@ def get_admin_moderation_queue(
                             "union_or_ward": str(r["union_en"] or ""),
                             "settlement_id": str(r["settlement_id"] or ""),
                             "settlement_name_bn": str(r["settlement_name_bn"] or ""),
-                            "named_martyrs": json.loads(r["named_martyrs_json"] or "[]"),
+                            "named_martyrs": (
+                                parsed_m
+                                if isinstance(parsed_m := _safe_json_loads(r["named_martyrs_json"], []), list)
+                                else []
+                            ),
                             "narrative_bn": str(r["narrative_bn"] or ""),
                             "citation_bn": str(r["plaque_or_document_citation_bn"] or ""),
-                            "source_urls": json.loads(r["source_urls_json"] or "[]"),
+                            "source_urls": (
+                                parsed_u
+                                if isinstance(parsed_u := _safe_json_loads(r["source_urls_json"], []), list)
+                                else []
+                            ),
                             "custodian_role": str(r["custodian_role"] or ""),
                             "is_four_custodian": bool(r["is_four_custodian"]),
                             "is_proxy_elder": bool(r["is_proxy_elder"]),

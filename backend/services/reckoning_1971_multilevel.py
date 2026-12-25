@@ -935,16 +935,18 @@ def serialize_public_report(row: dict[str, Any]) -> dict[str, Any]:
     )
     raw_urls = out.pop("source_urls_json", "[]")
     try:
-        out["source_urls"] = json.loads(raw_urls) if isinstance(raw_urls, str) else list(raw_urls)
+        parsed_urls = json.loads(raw_urls) if isinstance(raw_urls, str) else list(raw_urls)
+        out["source_urls"] = parsed_urls if isinstance(parsed_urls, list) else []
     except (TypeError, ValueError):
         out["source_urls"] = []
     raw_martyrs_json = out.pop("named_martyrs_json", "[]")
     try:
-        out["named_martyrs"] = (
+        parsed_martyrs = (
             json.loads(raw_martyrs_json)
             if isinstance(raw_martyrs_json, str)
             else list(raw_martyrs_json)
         )
+        out["named_martyrs"] = parsed_martyrs if isinstance(parsed_martyrs, list) else []
     except (TypeError, ValueError):
         out["named_martyrs"] = []
     return out
@@ -1063,6 +1065,8 @@ def _extract_unique_martyr_identities(rows: list[dict[str, Any]]) -> int:
             entries = json.loads(raw_json) if isinstance(raw_json, str) else list(raw_json)
         except (TypeError, ValueError):
             entries = []
+        if not isinstance(entries, list):
+            continue
         for entry in entries:
             if isinstance(entry, str):
                 name_str, guardian_str = entry, ""

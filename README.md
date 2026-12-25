@@ -5,7 +5,7 @@ A self-hosted archival intake, verification, and demographic-estimation toolkit 
 > "দাদু বলেছিলেন একদিন কেউ না কেউ এই ফাইল নিতে আসবে।"
 > হুমায়ূন আহমেদ, *জলিল সাহেবের পিটিশন*
 
-Someone who was fifteen in 1971 is seventy in 2026 — directly against Bangladesh's life expectancy at birth of **72.7 years** (71.1 male, 74.4 female; [WHO GHO `WHOSIS_000001`](https://ghoapi.azureedge.net/api/WHOSIS_000001?$filter=SpatialDim%20eq%20%27BGD%27), 2023 vintage, updated 2026-10-01, verified 2026-12-25). Field intake is built mobile-first and offline-tolerant because **124.24 million** of Bangladesh's **139.95 million** internet connections (**88.8%**) run over mobile networks alongside **191.95 million** mobile subscriptions ([BTRC Oct 2026](https://btrc.gov.bd/pages/static-pages/6922e0a3933eb65569e27f59), released 2026-12-03, verified 2026-12-25; population **175.69 million**, [World Bank WDI `SP.POP.TOTL`](https://api.worldbank.org/v2/country/BGD/indicator/SP.POP.TOTL?date=2015:2026&format=json), 2025 vintage, updated 2026-12-16), where shared carrier-grade NAT (CGNAT) and intermittent rural connectivity are the norm.
+Someone who was fifteen in 1971 is seventy in 2026 — directly against Bangladesh's life expectancy at birth of **72.7 years** (71.1 male, 74.4 female; [WHO GHO `WHOSIS_000001`](https://ghoapi.azureedge.net/api/WHOSIS_000001?$filter=SpatialDim%20eq%20%27BGD%27), 2023 vintage, updated 2026-10-01, verified 2026-12-25). Field intake is built mobile-first and offline-tolerant because **124.24 million** of Bangladesh's **139.95 million** internet connections (**88.8%**) run over mobile networks alongside **191.95 million** mobile subscriptions (BTRC Oct 2026: [Internet](https://btrc.gov.bd/pages/static-pages/6922e0a3933eb65569e27f59), [Mobile](https://btrc.gov.bd/pages/static-pages/6922dda8933eb65569e15c3d), released 2026-12-03, verified 2026-12-25; population **175.69 million**, [World Bank WDI `SP.POP.TOTL`](https://api.worldbank.org/v2/country/BGD/indicator/SP.POP.TOTL?date=2015:2026&format=json), 2025 vintage, updated 2026-12-16), where shared carrier-grade NAT (CGNAT) and intermittent rural connectivity are the norm.
 
 This codebase is extracted from the [1971 archive on BDFacts](https://bdfacts.org/1971-archive). Any school, public library, district association, research group, or diaspora community can run an independent copy.
 
@@ -154,7 +154,7 @@ Or run Python tests directly after building example places:
 ```bash
 python3 tools/build_places.py data/places.example.csv
 cd backend
-uv run --with-requirements requirements.txt --with pytest --with httpx pytest tests
+uv run --with-requirements requirements.txt --with pytest --with httpx2 pytest tests
 ```
 
 Some shared service modules and `BDFACTS_` environment variable names originate in the parent BDFacts archive; `backend/app.py` restricts mounted routes to the table above.

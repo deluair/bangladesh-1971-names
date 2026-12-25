@@ -66,7 +66,7 @@ echo "[3/5] Example places build & Python test suite..."
 python3 tools/build_places.py data/places.example.csv
 (
   cd backend
-  uv run --with-requirements requirements.txt --with pytest --with httpx pytest tests -q
+  uv run --with-requirements requirements.txt --with pytest --with httpx2 pytest tests -q
 )
 
 echo "[4/5] Frontend utility tests (node --test)..."
