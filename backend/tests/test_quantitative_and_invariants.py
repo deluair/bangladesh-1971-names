@@ -17,8 +17,13 @@ import pytest
 import review
 from app import app
 from fastapi.testclient import TestClient
-from routers.reckoning_1971_roster import _roster_db, get_chapman_estimator
+from routers.reckoning_1971_roster import (
+    _roster_db,
+    _subnet_prefix,
+    get_chapman_estimator,
+)
 from services import reckoning_1971_guard as guard
+from services import reckoning_1971_identity as identity
 from services import reckoning_1971_multilevel as ml
 from shared import limiter
 from starlette.requests import Request
@@ -582,3 +587,252 @@ def test_live_places_mount_serves_hierarchy_and_blocks_traversal():
 
     trav = client.get("/data/reckoning-1971/../../../.env.example")
     assert trav.status_code == 404
+
+
+# ── 5. Adversarial Hardening, Property & Scale Invariants ────────────────────
+
+
+def test_non_finite_and_bool_exp_never_bypass_auth_or_dwell_gates(monkeypatch):
+    monkeypatch.setenv("RECKONING_1971_GOOGLE_CLIENT_ID", "site-client-id")
+    for bad_exp in ("NaN", "Infinity", "-Infinity", float("nan"), float("inf"), True):
+        res = identity.verify_google_id_token(
+            "dummy-token",
+            verifier=lambda _tok, _e=bad_exp: {
+                "aud": "site-client-id",
+                "iss": "https://accounts.google.com",
+                "email_verified": "true",
+                "email": "witness@example.org",
+                "exp": _e,
+            },
+        )
+        assert res["verified"] is False
+        assert res["error"] == "GOOGLE_INVALID_EXPIRY"
+
+    # Non-finite or boolean issued_at must never pass dwell-time checks
+    for bad_ts in (float("nan"), float("inf"), float("-inf"), True, False):
+        dwell = guard.check_honeypot_and_dwell(bad_ts, now=time.time())
+        assert dwell["ok"] is False
+        assert dwell["code"] == "INVALID_CHALLENGE_TIMESTAMP"
+
+
+def test_verify_cli_catches_full_seal_wipe_and_nsum_tampering(isolated_db):
+    r = _submit(
+        "সিলগালা ও এনএসইউএম",
+        perpetrator_note="গোপন সাক্ষ্য",
+        nsum_para_total_households_1971=80,
+        nsum_erased_families_count=12,
+    )
+    assert r.status_code == 201
+    rid = r.json()["report_id"]
+
+    env = {
+        **os.environ,
+        "BDFACTS_1971_AUDIT_DB_PATH": str(isolated_db),
+        "BDFACTS_1971_MULTILEVEL_DB_PATH": str(isolated_db),
+    }
+    ok = subprocess.run([sys.executable, str(TOOLS_DIR / "verify.py")], check=False, capture_output=True, text=True, env=env)
+    assert ok.returncode == 0
+
+    with sqlite3.connect(str(isolated_db)) as conn:
+        orig_note, orig_hmac, orig_flag = conn.execute(
+            "SELECT perpetrator_note_sealed, perpetrator_note_hmac, has_sealed_perpetrator_note "
+            "FROM multilevel_reports WHERE report_id = ?",
+            (rid,),
+        ).fetchone()
+        # Full 3-column wipe must be caught by CONTENT_RECORDED SHA-256 chain
+        conn.execute(
+            "UPDATE multilevel_reports SET perpetrator_note_sealed = '', "
+            "perpetrator_note_hmac = '', has_sealed_perpetrator_note = 0 WHERE report_id = ?",
+            (rid,),
+        )
+    wiped = subprocess.run([sys.executable, str(TOOLS_DIR / "verify.py")], check=False, capture_output=True, text=True, env=env)
+    assert wiped.returncode == 1
+    assert f"{rid}: changed after submission" in wiped.stdout
+
+    # Restore seal, tamper NSUM erased count -> must also be caught
+    with sqlite3.connect(str(isolated_db)) as conn:
+        conn.execute(
+            "UPDATE multilevel_reports SET perpetrator_note_sealed = ?, perpetrator_note_hmac = ?, "
+            "has_sealed_perpetrator_note = ?, nsum_erased_families_count = 0 WHERE report_id = ?",
+            (orig_note, orig_hmac, orig_flag, rid),
+        )
+    nsum_tampered = subprocess.run(
+        [sys.executable, str(TOOLS_DIR / "verify.py")], check=False, capture_output=True, text=True, env=env
+    )
+    assert nsum_tampered.returncode == 1
+    assert f"{rid}: changed after submission" in nsum_tampered.stdout
+
+
+def test_family_withdrawal_cannot_be_bypassed_via_reject_then_approve(isolated_db):
+    r = _submit("প্রত্যাহার সুরক্ষা")
+    assert r.status_code == 201
+    rid = r.json()["report_id"]
+    code = r.json()["takedown_reference_code"]
+
+    wd = client.post(f"{API}/takedown", json={"takedown_reference_code": code})
+    assert wd.status_code == 200
+    assert _adjudicate(rid, "reject").status_code == 200
+
+    # Two-step bypass (suppressed -> rejected -> approve without override) must stay blocked (409)
+    blocked = _adjudicate(rid, "approve")
+    assert blocked.status_code == 409
+
+    # Explicit family-consented override still succeeds
+    allowed = client.post(
+        f"{API}/admin/adjudicate",
+        headers=ADMIN,
+        json={"record_id": rid, "action": "approve", "reviewer": "auditor", "note": "family consented", "override_withdrawal": True},
+    )
+    assert allowed.status_code == 200
+
+
+def test_rollup_normalizes_bangla_dates_dedups_cross_date_martyr_and_holds_tree_bounds(isolated_db):
+    # Bangla and ASCII digits for the same 1971 date collapse into one bucket;
+    # same normalized martyr reported on an adjacent date does not double-count named martyrs.
+    r1 = _submit(
+        ip="198.51.110.1",
+        incident_date="1971-05-20",
+        estimated_killed=10,
+        named_martyrs=[{"name": "মোঃ আবদুল করিম"}],
+    )
+    r2 = _submit(
+        ip="198.51.110.2",
+        incident_date="১৯৭১-০৫-২০",
+        estimated_killed=14,
+        named_martyrs=[{"name": "শহীদ আবদুল করীম"}],
+    )
+    r3 = _submit(
+        ip="198.51.110.3",
+        incident_date="1971-05-21",
+        estimated_killed=1,
+        named_martyrs=[{"name": "আবদুল করিম"}],
+    )
+    # Add upper-tier reports across all 4 levels to verify conservation inequality
+    r_upz = client.post(
+        f"{API}/multilevel-submit",
+        json={
+            "geo_level": "upazila",
+            "district_slug": "bagerhat",
+            "upazila_en": "Bagerhat Sadar",
+            "report_type": "KILLING_OR_MASSACRE",
+            "estimated_killed": 40,
+            "narrative_bn": "উপজেলা পর্যায়ের নথি।",
+        },
+        headers={"x-real-ip": "198.51.110.4"},
+    )
+    r_uni = client.post(
+        f"{API}/multilevel-submit",
+        json={
+            "geo_level": "union",
+            "district_slug": "bagerhat",
+            "upazila_en": "Bagerhat Sadar",
+            "union_en": "Bemarta",
+            "report_type": "KILLING_OR_MASSACRE",
+            "estimated_killed": 18,
+            "narrative_bn": "বেমরতা ইউনিয়নের নথি।",
+        },
+        headers={"x-real-ip": "198.51.110.5"},
+    )
+    for resp in (r1, r2, r3, r_upz, r_uni):
+        assert resp.status_code == 201
+        assert _adjudicate(resp.json()["report_id"]).status_code == 200
+
+    rollup = ml.compute_hierarchical_rollup(db_path=isolated_db, district_slug="bagerhat")
+    vil_key = "ADMIN:VIL:bagerhat:VIL_01_08_142_010"
+    assert rollup["by_geo_event"][f"{vil_key}|1971-05-20"]["report_count"] == 2
+    assert rollup["by_geo_event"][f"{vil_key}|1971-05-20"]["median_killed"] == 12.0
+    assert rollup["by_canonical_key"][vil_key]["deduplicated_named_martyrs"] == 1
+    assert rollup["by_canonical_key"][vil_key]["deduplicated_killed"] == 13.0
+
+    bounds = rollup["anti_double_count_bounds"]
+    naive_sum = sum(rollup["by_level"][lvl]["deduplicated_estimated_killed"] for lvl in ml.GEO_LEVELS)
+    assert 0.0 <= bounds["non_overlapping_lower_bound"] <= bounds["hierarchical_reconciled_envelope"] <= naive_sum
+    assert bounds["non_overlapping_lower_bound"] == 31.0  # 13 (Baruipara village) + 18 (disjoint Bemarta union)
+    assert bounds["hierarchical_reconciled_envelope"] == 40.0  # max(upazila 40, 13 + 18)
+
+
+def test_map_deduplicates_corroborating_martyr_variants_and_preserves_distinct_fathers(tmp_path, isolated_db):
+    r1 = _submit(
+        ip="198.51.111.1",
+        named_martyrs=[{"name": "মোঃ আবদুল করিম", "father_or_husband_name": "জব্বার আলী"}],
+    )
+    r2 = _submit(
+        ip="198.51.111.2",
+        named_martyrs=[{"name": "শহীদ আবদুল করীম", "father_or_husband_name": "জব্বার আলি"}],
+    )
+    r3 = _submit(
+        ip="198.51.111.3",
+        named_martyrs=[{"name": "আবদুল করিম", "father_or_husband_name": "রহমত আলী"}],
+    )
+    for resp in (r1, r2, r3):
+        assert resp.status_code == 201
+        assert _adjudicate(resp.json()["report_id"]).status_code == 200
+
+    csv_file = tmp_path / "places.csv"
+    csv_file.write_text(
+        "district_en,district_bn,upazila_en,upazila_bn,union_en,union_bn,village_en,village_bn,village_code,lat,lon\n"
+        "Bagerhat,বাগেরহাট,Bagerhat Sadar,বাগেরহাট সদর,Baruipara,বারুইপাড়া,Ajodhya,অযোধ্যা,VIL_01_08_142_010,22.65,89.79\n",
+        encoding="utf-8",
+    )
+    fc, skipped = map_tool.export_geojson(csv_file, isolated_db)
+    assert skipped == 0
+    assert len(fc["features"]) == 1
+    assert fc["features"][0]["properties"]["names"] == 2
+
+
+def test_diaspora_phone_c1_csi_and_invalid_age_defenses():
+    for diaspora_phone in ("008801712345678", "00880 1712-345678", "০০৮৮০১৭১২৩৪৫৬৭৮"):
+        redacted, found = guard.redact_living_pii(f"প্রবাসী {diaspora_phone} শেষ")
+        assert "BD_PHONE" in found
+        assert diaspora_phone not in redacted
+        assert "শেষ" in redacted
+
+    cleaned, _ = guard.strip_unsafe_markup("র\u200d্যাব\x9b2J\x9d0;title\u202e\u200eনিরাপদ")
+    assert "\x9b" not in cleaned and "\x9d" not in cleaned and "\u202e" not in cleaned and "\u200e" not in cleaned
+    assert "\u200d" in cleaned
+
+    # Negative and 4-digit non-age values must not be silently parsed as valid ages
+    res = guard.score_person_dedup_candidate(
+        {"village_id": "VIL_1", "name": "আবদুল করিম", "age_1971": -5},
+        {"village_id": "VIL_1", "name": "আবদুল করিম", "age_1971": "1050"},
+    )
+    assert res["comparisons"]["age"]["status"] == "MISSING"
+    assert res["auto_merge"] is False
+
+
+def test_large_contact_flag_lookup_subnet_unwrapping_and_blank_csv_rows(tmp_path, isolated_db):
+    identity.store_private_contact(
+        isolated_db,
+        "MLR-BATCH-1200",
+        "multilevel_reports",
+        email="editor@example.org",
+        verification_method="email_otp",
+    )
+    ids = [f"MLR-BATCH-{i}" for i in range(1250)]
+    flags = identity.lookup_private_contact_flags(isolated_db, ids)
+    assert flags["MLR-BATCH-1200"]["verification_method"] == "email_otp"
+    assert flags["MLR-BATCH-1200"]["has_verified_contact"] is True
+
+    assert _subnet_prefix("::ffff:198.51.100.42") == "198.51.100.0/24"
+    assert _subnet_prefix("2001:db8:abcd:1::9") == "2001:db8:abcd::/48"
+
+    csv_file = tmp_path / "trailing_blank.csv"
+    csv_file.write_text(
+        "district_en,district_bn,upazila_en,upazila_bn,union_en,union_bn,village_en,village_bn,village_code,lat,lon\n"
+        "Bagerhat,বাগেরহাট,Bagerhat Sadar,বাগেরহাট সদর,Baruipara,বারুইপাড়া,Ajodhya,অযোধ্যা,VIL_BLANK_01,22.65,89.79\n"
+        ",,,,,,,,,,\n",
+        encoding="utf-8",
+    )
+    totals = build_places.build_places(csv_file, out_dir=tmp_path / "out")
+    assert totals == {"districts": 1, "upazilas": 1, "unions_and_wards": 1, "settlements": 1}
+
+
+def test_limit_body_rejects_oversized_content_length_before_reading_stream():
+    resp = client.post(
+        f"{API}/takedown",
+        content=b"{}",
+        headers={"content-length": "500000", "content-type": "application/json"},
+    )
+    assert resp.status_code == 413
+    assert resp.json()["detail"]["error"] == "TOO_LARGE"
+    assert resp.headers["x-content-type-options"] == "nosniff"

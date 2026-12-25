@@ -39,6 +39,8 @@ export function formatBnNumber(value, lang = 'bn') {
  * @param {number} digits integer decimal places in [0, 20]
  */
 export function fixed(value, digits) {
+  if (value === null || value === undefined || typeof value === 'boolean') return '';
+  if (typeof value === 'string' && value.trim() === '') return '';
   const num = Number(value);
   if (!Number.isFinite(num)) return '';
   if (!Number.isInteger(digits) || digits < 0 || digits > 20) {

@@ -24,6 +24,13 @@ test('fixed rounds decimal midpoints away from zero and guards non-finite or edg
   assert.equal(fixed(Number.NaN, 2), '');
   assert.equal(fixed(Number.POSITIVE_INFINITY, 2), '');
   assert.equal(fixed(Number.NEGATIVE_INFINITY, 2), '');
+  assert.equal(fixed(null, 2), '');
+  assert.equal(fixed(undefined, 2), '');
+  assert.equal(fixed('', 2), '');
+  assert.equal(fixed('   ', 2), '');
+  assert.equal(fixed(false, 2), '');
+  assert.equal(fixed(true, 2), '');
+  assert.equal(fixed('25.725', 2), '25.73');
   assert.throws(() => fixed(1.5, -1), RangeError);
   assert.throws(() => fixed(1.5, 21), RangeError);
   assert.throws(() => fixed(1.5, 1.5), RangeError);
@@ -65,4 +72,11 @@ test('placeSearchKey normalizes NFC/NFD Bangla characters and langOf detects Lat
   assert.equal(placeSearchKey('  Bagerhat  '), 'bagerhat');
   assert.equal(langOf('Bagerhat'), 'en');
   assert.equal(langOf('বাগেরহাট'), undefined);
+  assert.equal(langOf(null), undefined);
+  assert.equal(langOf(undefined), undefined);
+  assert.equal(langOf(''), undefined);
+
+  const partial = buildAdminNamesBn({ districts: [{ slug: 'x' }] });
+  assert.equal(partial.upazila('x', 'Foo'), 'Foo');
+  assert.equal(partial.union('x', 'Foo', 'Bar'), 'Bar');
 });

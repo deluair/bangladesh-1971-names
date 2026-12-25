@@ -622,6 +622,13 @@ def check_honeypot_and_dwell(
                 }
 
     now_ts = float(now if now is not None else time.time())
+    if isinstance(issued_at, bool):
+        return {
+            "ok": False,
+            "code": "INVALID_CHALLENGE_TIMESTAMP",
+            "message_bn": "চ্যালেঞ্জের সময়সূচি সঠিক নয়। অনুগ্রহ করে নতুন করে চেষ্টা করুন।",
+            "message_en": "Invalid challenge issued_at timestamp.",
+        }
     try:
         issued_ts = float(issued_at)
     except (TypeError, ValueError):
@@ -630,6 +637,13 @@ def check_honeypot_and_dwell(
             "code": "INVALID_CHALLENGE_TIMESTAMP",
             "message_bn": "চ্যালেঞ্জের সময়সূচি সঠিক নয়। অনুগ্রহ করে নতুন করে চেষ্টা করুন।",
             "message_en": "Invalid challenge issued_at timestamp.",
+        }
+    if not (math.isfinite(issued_ts) and math.isfinite(now_ts)):
+        return {
+            "ok": False,
+            "code": "INVALID_CHALLENGE_TIMESTAMP",
+            "message_bn": "চ্যালেঞ্জের সময়সূচি সঠিক নয়। অনুগ্রহ করে নতুন করে চেষ্টা করুন।",
+            "message_en": "Non-finite challenge timestamp.",
         }
 
     elapsed = now_ts - issued_ts
@@ -714,10 +728,17 @@ def verify_challenge(
             "message_en": "Malformed HMAC challenge signature.",
         }
 
+    if isinstance(issued_at, bool) or isinstance(difficulty, bool):
+        return {
+            "ok": False,
+            "code": "INVALID_CHALLENGE_PARAMS",
+            "message_bn": "সুরক্ষা চ্যালেঞ্জের তথ্য অসম্পূর্ণ।",
+            "message_en": "Invalid issued_at or difficulty.",
+        }
     try:
         issued_int = int(issued_at)
         diff_int = int(difficulty)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return {
             "ok": False,
             "code": "INVALID_CHALLENGE_PARAMS",
@@ -1252,7 +1273,9 @@ def record_rate_event(
 _SCRIPT_STYLE_RE = re.compile(r"<(script|style|iframe|object|embed)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _UNCLOSED_TAG_RE = re.compile(r"<[A-Za-z/!][^>]*\Z")
-_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069\ufeff]")
+_CONTROL_CHAR_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]"
+)
 _NON_BN_ZW_RE = re.compile(r"(?<![\u0980-\u09ff])[\u200b\u200c\u200d]+|[\u200b\u200c\u200d]+(?![\u0980-\u09ff])")
 _EXPLOIT_PAYLOAD_RE = re.compile(
     r"(?:javascript\s*:|vbscript\s*:|data\s*:\s*text/html|on(?:error|load|click|mouseover)\s*=|<\s*script\b)",
@@ -1262,7 +1285,7 @@ _EXPLOIT_PAYLOAD_RE = re.compile(
 # Living-person PII patterns (BD mobile in ASCII or Bengali digits, email, BD 10/13/17-digit NID)
 _BD_PHONE_RE = re.compile(
     r"(?<![0-9০-৯])"
-    r"(?:\(?\+?\s?(?:88|৮৮)[\s\-.)]{0,2}[0০]|\(?\+?\s?(?:880|৮৮০)[\s\-.)]{0,2}|\(?[0০])"
+    r"(?:\(?(?:\+|00|০০)?\s?(?:88|৮৮)[\s\-.)]{0,2}[0০]|\(?(?:\+|00|০০)?\s?(?:880|৮৮০)[\s\-.)]{0,2}|\(?[0০])"
     r"[1১][\s\-.)]{0,2}[3-9৩-৯][\s\-.)]{0,2}[0-9০-৯](?:[\s\-.]?[0-9০-৯]){7}"
     r"(?![0-9০-৯])"
 )
@@ -1688,12 +1711,19 @@ def _parse_person_age(record: dict[str, Any]) -> int | None:
         val = record.get(key)
         if val is None or isinstance(val, bool):
             continue
-        s = to_ascii_digits(str(val)).strip()
-        if not s:
+        if isinstance(val, float) and (not math.isfinite(val) or not val.is_integer()):
             continue
-        m = re.search(r"\d{1,3}", s)
+        if isinstance(val, (int, float)):
+            age_val = int(val)
+            if 0 <= age_val <= 120:
+                return age_val
+            continue
+        s = to_ascii_digits(str(val)).strip()
+        if not s or re.search(r"-\s*\d", s):
+            continue
+        m = re.search(r"(?<!\d)(\d+)(?!\d)", s)
         if m:
-            age_val = int(m.group(0))
+            age_val = int(m.group(1))
             if 0 <= age_val <= 120:
                 return age_val
     return None

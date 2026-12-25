@@ -39,6 +39,16 @@ class LimitBody:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] in ("GET", "HEAD"):
             return await self.app(scope, receive, send)
+        for name, value in scope.get("headers") or ():
+            if name.lower() == b"content-length":
+                try:
+                    if int(value.decode("ascii").strip()) > MAX_BODY:
+                        return await JSONResponse({"detail": {"error": "TOO_LARGE"}}, status_code=413)(
+                            scope, receive, send
+                        )
+                except (UnicodeDecodeError, ValueError):
+                    pass
+                break
         chunks, size = [], 0
         while True:
             message = await receive()

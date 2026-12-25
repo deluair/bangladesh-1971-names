@@ -896,9 +896,31 @@ def _append_audit_chain_entry(
 
 
 CONTENT_COLUMNS = (
-    "report_id", "report_type", "canonical_geo_key", "district_slug", "upazila_en", "union_en",
-    "settlement_id", "settlement_name_bn", "incident_date", "estimated_killed",
-    "named_martyrs_count", "named_martyrs_json", "narrative_bn", "plaque_or_document_citation_bn", "source_urls_json",
+    "report_id",
+    "report_type",
+    "canonical_geo_key",
+    "district_slug",
+    "upazila_en",
+    "union_en",
+    "settlement_id",
+    "settlement_name_bn",
+    "incident_date",
+    "estimated_killed",
+    "named_martyrs_count",
+    "named_martyrs_json",
+    "nsum_para_total_households_1971",
+    "nsum_erased_families_count",
+    "nsum_erased_family_surnames_bn",
+    "custodian_role",
+    "is_four_custodian",
+    "custodian_institution_bn",
+    "is_proxy_elder",
+    "proxy_elder_cohort_bn",
+    "narrative_bn",
+    "plaque_or_document_citation_bn",
+    "source_urls_json",
+    "has_sealed_perpetrator_note",
+    "perpetrator_note_hmac",
 )
 
 
@@ -1014,9 +1036,11 @@ def _should_query_multilevel_db() -> bool:
 def _subnet_prefix(ip: str) -> str:
     try:
         addr = ipaddress.ip_address(ip)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
         if isinstance(addr, ipaddress.IPv4Address):
-            return str(ipaddress.ip_network(f"{ip}/24", strict=False))
-        return str(ipaddress.ip_network(f"{ip}/48", strict=False))
+            return str(ipaddress.ip_network(f"{addr}/24", strict=False))
+        return str(ipaddress.ip_network(f"{addr}/48", strict=False))
     except ValueError:
         return ip
 
@@ -2664,8 +2688,16 @@ def submit_multilevel_geographic_report(
             payload.settlement_id or "",
             hierarchy_path=hierarchy_path,
         )
-    except FileNotFoundError:
-        geo = {"canonical_geo_key": ""}  # reported as 503 below
+    except FileNotFoundError as exc:
+        logger.error("1971 4-level admin hierarchy unavailable: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "HIERARCHY_UNAVAILABLE",
+                "message_bn": "ভৌগোলিক সূচক এই মুহূর্তে পাওয়া যাচ্ছে না।",
+                "message_en": "4-level administrative hierarchy index unavailable.",
+            },
+        ) from exc
     except (ValueError, TypeError) as exc:
         raise _multilevel_validation_error(exc) from exc
     try:
@@ -2727,6 +2759,9 @@ def submit_multilevel_geographic_report(
     except (ValueError, TypeError) as exc:
         release_daily_submission_quota(identity_db_path, quota["quota_rowid"])
         raise _multilevel_validation_error(exc) from exc
+    except Exception:
+        release_daily_submission_quota(identity_db_path, quota["quota_rowid"])
+        raise
 
     recruitment_channel = normalize_recruitment_channel(payload.recruitment_channel)
     takedown_reference_code = f"TD-1971-{secrets.token_urlsafe(18)}"
@@ -3358,15 +3393,31 @@ def adjudicate_submission(request: Request, payload: AdminAdjudicationRequest) -
 
     record_source, matched_id, prev_status = matched
     new_status = _ADJUDICATION_ACTION_TO_STATUS[action_norm]
-    if prev_status == "suppressed" and new_status == "approved" and not payload.override_withdrawal:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "error": "RECORD_WITHDRAWN",
-                "message_bn": "এই তথ্য তুলে নেওয়া হয়েছে। পরিবারের সম্মতি ছাড়া আবার অনুমোদন করা যাবে না।",
-                "message_en": "This record was withdrawn. Approve it again only with the family's consent (override_withdrawal).",
-            },
-        )
+    if new_status == "approved" and not payload.override_withdrawal:
+        has_active_withdrawal = prev_status == "suppressed"
+        if not has_active_withdrawal:
+            with _audit_db() as (conn, _db_path):
+                latest_wd = conn.execute(
+                    """
+                    SELECT event_type FROM audit_chain
+                    WHERE record_id = ?
+                      AND event_type IN ('TAKEDOWN_SELF_SERVICE_SUPPRESSED', 'ADMIN_ADJUDICATION_APPROVE')
+                    ORDER BY seq DESC
+                    LIMIT 1
+                    """,
+                    (matched_id,),
+                ).fetchone()
+                if latest_wd is not None and str(latest_wd["event_type"]) == "TAKEDOWN_SELF_SERVICE_SUPPRESSED":
+                    has_active_withdrawal = True
+        if has_active_withdrawal:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": "RECORD_WITHDRAWN",
+                    "message_bn": "এই তথ্য তুলে নেওয়া হয়েছে। পরিবারের সম্মতি ছাড়া আবার অনুমোদন করা যাবে না।",
+                    "message_en": "This record was withdrawn. Approve it again only with the family's consent (override_withdrawal).",
+                },
+            )
     reviewer = _clean_plain_text(payload.reviewer, 120) or "editorial_desk"
     note = _clean_appeal_text(payload.note, 1000)
 

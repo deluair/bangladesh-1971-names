@@ -19,6 +19,7 @@ import inspect
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -208,7 +209,9 @@ def _now_epoch() -> float:
     test_now = os.getenv("BDFACTS_TEST_NOW")
     if test_now:
         try:
-            return float(test_now)
+            val = float(test_now)
+            if math.isfinite(val):
+                return val
         except ValueError:
             pass
     return time.time()
@@ -422,7 +425,12 @@ def verify_identity_token(token: str | None) -> dict[str, Any] | None:
         return None
 
     exp = claims.get("exp")
-    if isinstance(exp, bool) or not isinstance(exp, (int, float)) or _now_epoch() > float(exp):
+    if (
+        isinstance(exp, bool)
+        or not isinstance(exp, (int, float))
+        or not math.isfinite(float(exp))
+        or _now_epoch() > float(exp)
+    ):
         return None
 
     method = str(claims.get("verification_method") or "").strip()
@@ -608,9 +616,21 @@ def verify_google_id_token(
         }
 
     raw_exp = info.get("exp")
+    if isinstance(raw_exp, bool):
+        return {
+            "verified": False,
+            "error": "GOOGLE_INVALID_EXPIRY",
+            "message_bn": "গুগল যাচাই টোকেনের মেয়াদ সঠিক নয়।",
+        }
     try:
         exp_val = float(raw_exp)
     except (TypeError, ValueError):
+        return {
+            "verified": False,
+            "error": "GOOGLE_INVALID_EXPIRY",
+            "message_bn": "গুগল যাচাই টোকেনের মেয়াদ সঠিক নয়।",
+        }
+    if not math.isfinite(exp_val):
         return {
             "verified": False,
             "error": "GOOGLE_INVALID_EXPIRY",
@@ -1169,32 +1189,35 @@ def lookup_private_contact_flags(
     """Return non-PII moderator summary flags for a batch of record IDs."""
     if not record_ids:
         return {}
-    clean_ids = [str(r).strip() for r in record_ids if str(r).strip()]
+    clean_ids = list(dict.fromkeys(str(r).strip() for r in record_ids if str(r).strip()))
     if not clean_ids:
         return {}
-    placeholders = ", ".join("?" for _ in clean_ids)
     result: dict[str, dict[str, Any]] = {}
+    batch_size = 500
     with _identity_db_connection(db_path) as conn:
-        rows = conn.execute(
-            f"""
-            SELECT record_id, verification_method, custodian_org,
-                   CASE WHEN email_raw != '' OR phone_e164 != '' OR verification_method != 'unverified'
-                        THEN 1 ELSE 0 END AS has_contact
-            FROM private_submitter_contacts
-            WHERE record_id IN ({placeholders})
-            ORDER BY id DESC
-            """,
-            clean_ids,
-        ).fetchall()
-        for row in rows:
-            rid = str(row["record_id"])
-            if rid not in result:
-                method = str(row["verification_method"] or "unverified")
-                result[rid] = {
-                    "verification_method": method,
-                    "custodian_org": str(row["custodian_org"] or ""),
-                    "has_verified_contact": bool(row["has_contact"]) or method != "unverified",
-                }
+        for start in range(0, len(clean_ids), batch_size):
+            chunk = clean_ids[start : start + batch_size]
+            placeholders = ", ".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT record_id, verification_method, custodian_org,
+                       CASE WHEN email_raw != '' OR phone_e164 != '' OR verification_method != 'unverified'
+                            THEN 1 ELSE 0 END AS has_contact
+                FROM private_submitter_contacts
+                WHERE record_id IN ({placeholders})
+                ORDER BY id DESC
+                """,
+                chunk,
+            ).fetchall()
+            for row in rows:
+                rid = str(row["record_id"])
+                if rid not in result:
+                    method = str(row["verification_method"] or "unverified")
+                    result[rid] = {
+                        "verification_method": method,
+                        "custodian_org": str(row["custodian_org"] or ""),
+                        "has_verified_contact": bool(row["has_contact"]) or method != "unverified",
+                    }
     return result
 
 

@@ -5,6 +5,8 @@
   python3 tools/review.py reject  MLR-... --by "Your name" --note "why"
 """
 
+from __future__ import annotations
+
 import argparse
 import difflib
 import json
@@ -77,6 +79,8 @@ def _call(server: str, token: str, path: str, body=None):
         raise SystemExit(f"Server refused ({e.code}): {e.read().decode(errors='replace')[:300]!r}") from None
     except urllib.error.URLError as e:
         raise SystemExit(f"Could not reach {base}: {e.reason}") from None
+    except (json.JSONDecodeError, TimeoutError) as e:
+        raise SystemExit(f"Invalid or timed-out response from {base}: {e}") from None
 
 
 def main(argv: list[str] | None = None) -> None:

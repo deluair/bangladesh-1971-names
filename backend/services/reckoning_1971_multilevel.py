@@ -52,6 +52,7 @@ try:
         redact_living_pii,
         required_setting,
         strip_unsafe_markup,
+        to_ascii_digits,
     )
 except ImportError:  # pragma: no cover - fallback when imported as backend.services.*
     from backend.services.reckoning_1971_guard import (
@@ -63,6 +64,7 @@ except ImportError:  # pragma: no cover - fallback when imported as backend.serv
         redact_living_pii,
         required_setting,
         strip_unsafe_markup,
+        to_ascii_digits,
     )
 
 # ── Constants & Schema Vocabularies ──────────────────────────────────────────
@@ -1206,14 +1208,20 @@ def compute_hierarchical_rollup(
         ]
 
         date_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        dated_rows: list[dict[str, Any]] = []
+        undated_rows: list[dict[str, Any]] = []
         for item in effective_killed_rows:
-            ev_date = str(item.get("incident_date") or "").strip()
+            ev_date = to_ascii_digits(str(item.get("incident_date") or "").strip())
             date_buckets[ev_date].append(item)
+            if ev_date:
+                dated_rows.append(item)
+            else:
+                undated_rows.append(item)
 
         dated_estimates: list[float] = []
         undated_estimate: float | None = None
-        dated_named_sum = 0
-        undated_named = 0
+        dated_unnamed_extra_sum = 0
+        undated_unnamed_extra = 0
         distinct_event_dates: list[str] = []
 
         for ev_date, bucket in sorted(date_buckets.items()):
@@ -1224,7 +1232,9 @@ def compute_hierarchical_rollup(
             ]
             b_named = [int(item.get("named_martyrs_count") or 0) for item in bucket]
             b_unique_named = _extract_unique_martyr_identities(bucket)
-            b_max_named = max(max(b_named) if b_named else 0, b_unique_named)
+            b_max_claimed = max(b_named) if b_named else 0
+            b_max_named = max(b_max_claimed, b_unique_named)
+            b_unnamed_extra = max(0, b_max_claimed - b_unique_named)
             b_median = _dedup_key_estimate(b_killed) if b_killed else None
             if b_median is not None and b_unique_named > 0:
                 b_median = max(b_median, float(b_unique_named))
@@ -1247,19 +1257,26 @@ def compute_hierarchical_rollup(
 
             if ev_date:
                 distinct_event_dates.append(ev_date)
-                dated_named_sum += b_max_named
+                dated_unnamed_extra_sum += b_unnamed_extra
                 if b_median is not None:
                     dated_estimates.append(b_median)
             else:
-                undated_named = max(undated_named, b_max_named)
+                undated_unnamed_extra = max(undated_unnamed_extra, b_unnamed_extra)
                 if b_median is not None:
                     undated_estimate = b_median
 
         key_unique_named = _extract_unique_martyr_identities(effective_killed_rows)
-        reconciled_named_counts = (
-            max(dated_named_sum, undated_named) if dated_named_sum > 0 else undated_named
+        dated_named_total = (
+            _extract_unique_martyr_identities(dated_rows) + dated_unnamed_extra_sum
+            if dated_rows
+            else 0
         )
-        dedup_named_martyrs = max(reconciled_named_counts, key_unique_named)
+        undated_named_total = (
+            _extract_unique_martyr_identities(undated_rows) + undated_unnamed_extra
+            if undated_rows
+            else 0
+        )
+        dedup_named_martyrs = max(key_unique_named, dated_named_total, undated_named_total)
 
         if dated_estimates:
             dated_sum = round(sum(dated_estimates), 2)

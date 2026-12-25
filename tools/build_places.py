@@ -5,11 +5,14 @@ Columns: district_en,district_bn,upazila_en,upazila_bn,union_en,union_bn,village
 Optional: lat,lon (decimal degrees; used only by tools/map.py)
 """
 
+from __future__ import annotations
+
 import csv
 import json
 import math
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parents[1] / "public" / "data" / "reckoning-1971"
@@ -53,10 +56,16 @@ def build_places(csv_path: str | Path, out_dir: Path = OUT) -> dict[str, int]:
         missing_headers = [c for c in NEEDED if c not in headers]
         if missing_headers:
             raise ValueError(f"Missing required CSV columns: {', '.join(missing_headers)}")
-        rows = [{k.strip(): (v or "").strip() for k, v in r.items() if k} for r in reader]
+        rows = [
+            (n, cleaned)
+            for n, r in enumerate(reader, 2)
+            if any(
+                (cleaned := {k.strip(): unicodedata.normalize("NFC", (v or "").strip()) for k, v in r.items() if k}).values()
+            )
+        ]
 
     errors, codes = [], set()
-    for n, r in enumerate(rows, 2):
+    for n, r in rows:
         missing = [c for c in NEEDED if not r.get(c)]
         if missing:
             errors.append(f"line {n}: missing {', '.join(missing)}")
@@ -78,7 +87,7 @@ def build_places(csv_path: str | Path, out_dir: Path = OUT) -> dict[str, int]:
         raise ValueError("\n".join(errors[:20]) or "The place list is empty.")
 
     tree, villages = {}, {}
-    for r in rows:
+    for _, r in rows:
         slug = re.sub(r"[^a-z0-9]+", "-", r["district_en"].lower()).strip("-")
         d = tree.setdefault(slug, {"slug": slug, "district_en": r["district_en"], "district_bn": r["district_bn"], "u": {}})
         upz_key = r["upazila_en"].lower()

@@ -5,6 +5,8 @@
 --head: a head hash you published earlier. It must still be in the chain.
 """
 
+from __future__ import annotations
+
 import argparse
 import hmac
 import os
@@ -88,14 +90,21 @@ def main(argv: list[str] | None = None) -> None:
                 elif event in STATUS:
                     status[rid] = STATUS[event]
 
+        select_cols = list(
+            dict.fromkeys(
+                [
+                    *CONTENT_COLUMNS,
+                    "moderation_status",
+                    "perpetrator_note_sealed",
+                    "perpetrator_note_hmac",
+                    "has_sealed_perpetrator_note",
+                ]
+            )
+        )
         rows = (
             {
                 r["report_id"]: r
-                for r in reports.execute(
-                    f"SELECT {', '.join(CONTENT_COLUMNS)}, moderation_status, "
-                    "perpetrator_note_sealed, perpetrator_note_hmac, has_sealed_perpetrator_note "
-                    "FROM multilevel_reports"
-                )
+                for r in reports.execute(f"SELECT {', '.join(select_cols)} FROM multilevel_reports")
             }
             if has_reports
             else {}
@@ -120,7 +129,7 @@ def main(argv: list[str] | None = None) -> None:
                 flagged = int(r["has_sealed_perpetrator_note"] or 0)
                 if note or stored_hmac or flagged:
                     expected_hmac = compute_perpetrator_note_seal(i, note)
-                    if not note or not stored_hmac or not hmac.compare_digest(stored_hmac, expected_hmac):
+                    if not note or not stored_hmac or not flagged or not hmac.compare_digest(stored_hmac, expected_hmac):
                         problems.append(f"{i}: sealed perpetrator note HMAC invalid")
 
         if a.head is not None and (

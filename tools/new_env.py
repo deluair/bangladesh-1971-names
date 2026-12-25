@@ -1,5 +1,7 @@
 """Create .env with fresh private keys. Refuses to overwrite an existing one."""
 
+from __future__ import annotations
+
 import os
 import secrets
 import sys

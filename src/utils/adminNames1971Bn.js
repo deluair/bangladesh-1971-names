@@ -12,9 +12,9 @@ export function buildAdminNamesBn(hierarchy) {
   const upazilas = new Map();
   const unions = new Map();
   (hierarchy?.districts || []).forEach((d) => {
-    d.upazilas.forEach((u) => {
+    (d?.upazilas || []).forEach((u) => {
       upazilas.set(`${d.slug}|${u.upazila_en}`, u.upazila_bn);
-      u.unions.forEach((n) => {
+      (u?.unions || []).forEach((n) => {
         unions.set(`${d.slug}|${u.upazila_en}|${n.union_en}`, n.union_bn);
       });
     });
@@ -72,4 +72,4 @@ export function useAdminNamesBn(enabled = true) {
 
 // Keyboards type য় ড় ঢ় as one or two code points; NFC makes both the same.
 export const placeSearchKey = (value) => clean(value).normalize('NFC').toLowerCase();
-export const langOf = (text) => (/[A-Za-z]/.test(text) ? 'en' : undefined);
+export const langOf = (text) => (/[A-Za-z]/.test(clean(text)) ? 'en' : undefined);
