@@ -44,7 +44,6 @@ def main(argv: list[str] | None = None) -> None:
     backend_dir = ROOT / "backend"
     if str(backend_dir) not in sys.path:
         sys.path.insert(0, str(backend_dir))
-    os.chdir(backend_dir)
 
     from routers.reckoning_1971_roster import (
         AUDIT_CHAIN_GENESIS_HASH,
@@ -64,8 +63,8 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit("Set BDFACTS_1971_AUDIT_DB_PATH and BDFACTS_1971_MULTILEVEL_DB_PATH (e.g. via uv run --env-file .env).")
 
     try:
-        audit_conn = _open_ro(Path(audit_env))
-        reports_conn = _open_ro(Path(reports_env))
+        audit_conn = _open_ro(backend_dir / audit_env)
+        reports_conn = _open_ro(backend_dir / reports_env)
     except (FileNotFoundError, sqlite3.Error) as exc:
         sys.exit(str(exc))
 
@@ -122,14 +121,18 @@ def main(argv: list[str] | None = None) -> None:
         problems += [f"{i}: record missing" for i in recorded if i not in rows]
 
         seal_secret_set = bool((os.getenv("BDFACTS_1971_SEAL_SECRET") or "").strip())
-        if seal_secret_set:
-            for i, r in rows.items():
-                note = str(r["perpetrator_note_sealed"] or "")
-                stored_hmac = str(r["perpetrator_note_hmac"] or "")
-                flagged = int(r["has_sealed_perpetrator_note"] or 0)
-                if note or stored_hmac or flagged:
+        for i, r in rows.items():
+            note = str(r["perpetrator_note_sealed"] or "")
+            stored_hmac = str(r["perpetrator_note_hmac"] or "")
+            flagged = int(r["has_sealed_perpetrator_note"] or 0)
+            if note or stored_hmac or flagged:
+                if not note or not stored_hmac or not flagged:
+                    problems.append(f"{i}: sealed perpetrator note HMAC invalid")
+                elif not seal_secret_set:
+                    problems.append(f"{i}: sealed perpetrator note cannot be verified (BDFACTS_1971_SEAL_SECRET unset)")
+                else:
                     expected_hmac = compute_perpetrator_note_seal(i, note)
-                    if not note or not stored_hmac or not flagged or not hmac.compare_digest(stored_hmac, expected_hmac):
+                    if not hmac.compare_digest(stored_hmac, expected_hmac):
                         problems.append(f"{i}: sealed perpetrator note HMAC invalid")
 
         if a.head is not None and (

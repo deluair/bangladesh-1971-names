@@ -65,7 +65,7 @@ function validateBdMobileClient(raw) {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return { empty: true, valid: true };
   const ascii = toAsciiDigits(trimmed).replace(/[\s\-().]+/g, '');
-  const ok = /^(?:\+?88)?01[3-9]\d{8}$/.test(ascii);
+  const ok = /^(?:(?:\+|00)?88)?01[3-9]\d{8}$/.test(ascii);
   return { empty: false, valid: ok };
 }
 

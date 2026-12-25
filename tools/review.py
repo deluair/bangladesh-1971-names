@@ -67,6 +67,8 @@ def _read_admin_token(root: Path) -> str:
 
 def _call(server: str, token: str, path: str, body=None):
     base = server.rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        raise SystemExit(f"Unsupported --server URL scheme (use http:// or https://): {base!r}")
     req = urllib.request.Request(
         f"{base}/api/1971-roster{path}",
         data=json.dumps(body).encode() if body is not None else None,

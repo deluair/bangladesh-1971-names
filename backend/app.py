@@ -48,7 +48,6 @@ class LimitBody:
                         )
                 except (UnicodeDecodeError, ValueError):
                     pass
-                break
         chunks, size = [], 0
         while True:
             message = await receive()

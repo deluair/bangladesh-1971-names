@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -41,6 +42,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 try:
     from services.reckoning_1971_guard import (
@@ -572,11 +574,18 @@ def compute_nsum_erased_rate(
     erased_families_count: float | None,
 ) -> float | None:
     """Return zero-survivor erased-family proportion for a para, or None if unavailable."""
-    if not total_households_1971 or erased_families_count is None:
+    if total_households_1971 is None or erased_families_count is None:
         return None
-    if total_households_1971 <= 0:
+    if isinstance(total_households_1971, bool) or isinstance(erased_families_count, bool):
         return None
-    rate = float(erased_families_count) / float(total_households_1971)
+    try:
+        total = float(total_households_1971)
+        erased = float(erased_families_count)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(total) and math.isfinite(erased)) or total <= 0.0:
+        return None
+    rate = erased / total
     return round(max(0.0, min(1.0, rate)), 6)
 
 
@@ -586,18 +595,24 @@ def compute_wilson_ci(
     z: float = 1.959963984540054,
 ) -> tuple[float | None, float | None]:
     """Exact Wilson (1927) score confidence interval for a binomial proportion."""
-    if trials is None or successes is None:
+    if trials is None or successes is None or z is None:
         return None, None
-    n = float(trials)
-    k = float(successes)
-    if not (math.isfinite(n) and math.isfinite(k)) or n <= 0.0:
+    if isinstance(trials, bool) or isinstance(successes, bool) or isinstance(z, bool):
+        return None, None
+    try:
+        n = float(trials)
+        k = float(successes)
+        z_val = float(z)
+    except (TypeError, ValueError):
+        return None, None
+    if not (math.isfinite(n) and math.isfinite(k) and math.isfinite(z_val)) or n <= 0.0 or z_val <= 0.0:
         return None, None
     k = max(0.0, min(n, k))
     p = k / n
-    z2 = z * z
+    z2 = z_val * z_val
     denom = 1.0 + z2 / n
     center = (p + z2 / (2.0 * n)) / denom
-    half_width = (z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)) / denom
+    half_width = (z_val * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)) / denom
     low = max(0.0, center - half_width)
     high = min(1.0, center + half_width)
     return round(low, 6), round(high, 6)
@@ -665,13 +680,34 @@ _URL_UNSAFE_RE = re.compile(r"[\s\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u20
 
 
 def _is_safe_source_url(url: str) -> bool:
-    return (
-        url.startswith(("http://", "https://"))
-        and len(url) <= 500
-        and not _URL_UNSAFE_RE.search(url)
-        and not _BD_PHONE_RE.search(url)
-        and not _EMAIL_RE.search(url)
-    )
+    if (
+        not url.startswith(("http://", "https://"))
+        or len(url) > 500
+        or _URL_UNSAFE_RE.search(url)
+        or _BD_PHONE_RE.search(url)
+        or _EMAIL_RE.search(url)
+    ):
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    if parsed.username or parsed.password:
+        return False
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host or "." not in host:
+        return False
+    if host in ("localhost", "localhost.localdomain") or host.endswith(
+        (".local", ".internal", ".localhost", ".home.arpa", ".lan")
+    ):
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        return True
 
 
 def submit_multilevel_report(
@@ -1029,15 +1065,19 @@ def read_sealed_perpetrator_note_for_review(
 
     note = row["perpetrator_note_sealed"] or ""
     stored_hmac = row["perpetrator_note_hmac"] or ""
+    flagged = bool(row["has_sealed_perpetrator_note"])
     expected_hmac = compute_perpetrator_note_seal(report_id, note)
-    seal_valid = (not note and not stored_hmac) or hmac.compare_digest(
-        stored_hmac, expected_hmac
-    )
+    if not note and not stored_hmac and not flagged:
+        seal_valid = True
+    elif note and stored_hmac and flagged:
+        seal_valid = hmac.compare_digest(stored_hmac, expected_hmac)
+    else:
+        seal_valid = False
 
     return {
         "report_id": report_id,
         "reviewer": reviewer,
-        "has_sealed_note": bool(row["has_sealed_perpetrator_note"]),
+        "has_sealed_note": flagged,
         "perpetrator_note_sealed": note,
         "seal_intact": seal_valid,
     }

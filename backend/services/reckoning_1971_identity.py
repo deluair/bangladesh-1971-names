@@ -66,6 +66,7 @@ _EMAIL_RE = re.compile(
 )
 _BD_LOCAL_MOBILE_RE = re.compile(r"^01[3-9]\d{8}$")
 _BD_CC_MOBILE_RE = re.compile(r"^8801[3-9]\d{8}$")
+_BD_IDD_MOBILE_RE = re.compile(r"^008801[3-9]\d{8}$")
 _BD_E164_MOBILE_RE = re.compile(r"^\+8801[3-9]\d{8}$")
 
 DISPOSABLE_EMAIL_DOMAINS: frozenset[str] = frozenset(
@@ -341,6 +342,8 @@ def normalize_bd_mobile(raw: str | None) -> dict[str, Any]:
         e164 = f"+88{cleaned}"
     elif _BD_CC_MOBILE_RE.match(cleaned):
         e164 = f"+{cleaned}"
+    elif _BD_IDD_MOBILE_RE.match(cleaned):
+        e164 = f"+{cleaned[2:]}"
     elif _BD_E164_MOBILE_RE.match(cleaned):
         e164 = cleaned
     else:

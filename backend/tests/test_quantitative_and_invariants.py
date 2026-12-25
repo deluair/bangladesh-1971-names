@@ -836,3 +836,122 @@ def test_limit_body_rejects_oversized_content_length_before_reading_stream():
     assert resp.status_code == 413
     assert resp.json()["detail"]["error"] == "TOO_LARGE"
     assert resp.headers["x-content-type-options"] == "nosniff"
+
+
+def test_nsum_rate_and_wilson_ci_reject_nan_inf_bool_and_nonpositive_z():
+    for bad_pair in (
+        (100, float("nan")),
+        (float("nan"), 10),
+        (float("inf"), 10),
+        (100, float("inf")),
+        (100, float("-inf")),
+        (True, True),
+        (100, True),
+        (0, 0),
+        (-10, 2),
+    ):
+        assert ml.compute_nsum_erased_rate(*bad_pair) is None
+
+    for bad_args in (
+        (True, 10, 1.96),
+        (5, True, 1.96),
+        (5, 10, True),
+        (5, 10, 0.0),
+        (5, 10, -1.96),
+        (5, 10, float("nan")),
+        (5, 10, float("inf")),
+        (float("nan"), 10, 1.96),
+        (5, float("inf"), 1.96),
+    ):
+        assert ml.compute_wilson_ci(*bad_args) == (None, None)
+
+
+def test_read_sealed_note_detects_flag_mismatch_and_partial_wipe(isolated_db):
+    r = _submit("সিলগালা ফ্ল্যাগ", perpetrator_note="গোপন তথ্য ১৯৭১")
+    assert r.status_code == 201
+    rid = r.json()["report_id"]
+
+    intact = ml.read_sealed_perpetrator_note_for_review(rid, db_path=isolated_db, authorized_reviewer="archivist")
+    assert intact["seal_intact"] is True
+
+    # Case 1: Note and HMAC wiped while has_sealed_perpetrator_note remains 1
+    with sqlite3.connect(str(isolated_db)) as conn:
+        orig_note, orig_hmac = conn.execute(
+            "SELECT perpetrator_note_sealed, perpetrator_note_hmac FROM multilevel_reports WHERE report_id = ?",
+            (rid,),
+        ).fetchone()
+        conn.execute(
+            "UPDATE multilevel_reports SET perpetrator_note_sealed = '', perpetrator_note_hmac = '' WHERE report_id = ?",
+            (rid,),
+        )
+    wiped = ml.read_sealed_perpetrator_note_for_review(rid, db_path=isolated_db, authorized_reviewer="archivist")
+    assert wiped["seal_intact"] is False
+
+    # Case 2: Note and HMAC intact while has_sealed_perpetrator_note flipped to 0
+    with sqlite3.connect(str(isolated_db)) as conn:
+        conn.execute(
+            "UPDATE multilevel_reports SET perpetrator_note_sealed = ?, perpetrator_note_hmac = ?, "
+            "has_sealed_perpetrator_note = 0 WHERE report_id = ?",
+            (orig_note, orig_hmac, rid),
+        )
+    unflagged = ml.read_sealed_perpetrator_note_for_review(rid, db_path=isolated_db, authorized_reviewer="archivist")
+    assert unflagged["seal_intact"] is False
+
+
+def test_multilevel_source_urls_block_credentials_localhost_and_ip_literals(isolated_db):
+    r = _submit(
+        "নিরাপদ ইউআরএল",
+        source_urls=[
+            "https://archive.example.org/1971/doc-1",
+            "https://user:secret@example.org/private",
+            "http://localhost:8000/admin",
+            "http://127.0.0.1/internal",
+            "https://[::1]/loopback",
+            "https://",
+        ],
+    )
+    assert r.status_code == 201
+    assert r.json()["source_urls"] == ["https://archive.example.org/1971/doc-1"]
+
+
+def test_diaspora_idd_mobile_normalization_and_review_scheme_guard():
+    for raw in ("00880 1712-345678", "008801712345678", "০০৮৮০১৭১২৩৪৫৬৭৮"):
+        res = identity.normalize_bd_mobile(raw)
+        assert res["valid"] is True
+        assert res["e164"] == "+8801712345678"
+
+    with pytest.raises(SystemExit, match="Unsupported --server URL scheme"):
+        review._call("file:///etc/passwd", "dummy-token", "/admin/queue")
+
+
+def test_verify_cli_refuses_false_ok_when_seal_secret_missing_and_preserves_cwd(isolated_db):
+    r = _submit("গোপন সিলগালা", perpetrator_note="সিলগালা বক্তব্য")
+    assert r.status_code == 201
+    rid = r.json()["report_id"]
+
+    env_no_secret = {
+        k: v
+        for k, v in os.environ.items()
+        if k != "BDFACTS_1971_SEAL_SECRET"
+    }
+    env_no_secret["BDFACTS_1971_AUDIT_DB_PATH"] = str(isolated_db)
+    env_no_secret["BDFACTS_1971_MULTILEVEL_DB_PATH"] = str(isolated_db)
+
+    res = subprocess.run(
+        [sys.executable, str(TOOLS_DIR / "verify.py")],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env_no_secret,
+    )
+    assert res.returncode == 1
+    assert f"{rid}: sealed perpetrator note cannot be verified" in res.stdout
+
+    # Calling verify.main in-process must not mutate os.getcwd()
+    import verify as verify_tool
+
+    before_cwd = os.getcwd()
+    with pytest.raises(SystemExit) as exc_info:
+        verify_tool.main([])
+    assert exc_info.value.code == 0
+    assert os.getcwd() == before_cwd
